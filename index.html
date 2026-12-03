@@ -1,0 +1,3951 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0908">
+<meta name="description" content="上门修电器，拆机接线，修好 200 台。">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="小电工">
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" href="./icons/apple-touch-icon-180.png">
+<title>小电工 · 第 1 单 台灯不亮</title>
+<style>
+html, body {
+  margin: 0; padding: 0; width: 100%; height: 100%;
+  background: #0b0908; overflow: hidden;
+  -webkit-user-select: none; user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+#cv { display: block; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<script>
+(function () {
+  'use strict';
+  var __defs = {}, __cache = {};
+  function __req(n) {
+    n = String(n).replace(/^\.\//, '');
+    if (__cache[n]) return __cache[n].exports;
+    if (!__defs[n]) throw new Error('缺少模块：' + n);
+    var m = { exports: {} };
+    __cache[n] = m;
+    __defs[n](m, m.exports, __req);
+    return m.exports;
+  }
+  __defs['solver.js'] = function(module, exports, require) {
+/**
+ * solver.js —— 《小电工》电路求解器原型（纯函数，无 DOM / Canvas / 微信 API）
+ *
+ * 做法：超节点收缩 + 改进节点分析（MNA）。
+ *
+ *   第一步「收缩」：所有零欧支路（导线、闭合开关、电流表、直流稳态电感、0 V 电压源）
+ *   两端的节点合并成一个超节点。这样玩家把导线接成三角、两根线并联、开关和线并联，
+ *   都不会让方程组奇异——这些是面包板游戏里最常见的接法。
+ *
+ *   第二步「MNA」：未知量 = 除参考地外的每个超节点电压 + 每条理想电压源的支路电流。
+ *   线性元件直接盖章；灯泡按「电阻随功率变化」定点迭代；
+ *   LED 按分段线性模型（关断 / 导通两态）迭代到状态稳定。
+ *
+ *   第三步「回填」：零欧支路里的电流用 KCL 在生成树上回推，给渲染做电流粒子用。
+ *
+ * 接口：
+ *   solveCircuit(circuit, opts?) -> result
+ *   circuit = { nodes: ['gnd', 'a', 'b', ...], ground?: 'gnd', elements: [...] }
+ *   opts = { maxIter?, shortCurrent?, lampExponent? }
+ *
+ * 元件（a 是正极 / 阳极 / 电流流入端，电流方向按 a→b 为正）：
+ *   { id, type:'battery',  a, b, voltage, internalR?, condition?, cells? }
+ *       电池组：6V 内阻 0.5 Ω，condition:'aged' 内阻 8 Ω（可被 internalR 覆盖）
+ *   { id, type:'supply',   a, b, voltage, internalR?, protectI? }
+ *       电源盒：密封件，输出 3/6/9/12 V，过流（>protectI，默认 1 A）跳闸输出断开，
+ *       面板上只能拔插和按复位（复位 = 重新解一次，不带 protected 标记）
+ *   { id, type:'vsource',  a, b, voltage }          理想电压源（建模用；段一游戏里玩家只碰电池组）
+ *   { id, type:'resistor', a, b, resistance, powerRating? }
+ *   { id, type:'contact',  a, b, condition? }        接触电阻：正常 0.05 Ω / 锈蚀 5 Ω（condition:'rusted'）
+ *   { id, type:'isource',  a, b, current }
+ *   { id, type:'switch',   a, b, closed, condition? } 开关：闭合 0.05 Ω（按 0 收缩），condition:'aged' 按 5 Ω
+ *   { id, type:'button',   a, b, closed }            按钮（与开关同一实现，closed = 按下）
+ *   { id, type:'spdt',     common, l1, l2, position:0|1 }  换向开关（单刀双掷，楼梯灯双控）
+ *   { id, type:'wire',     a, b }
+ *   { id, type:'cord',     a, b }                    插头线（与导线同一实现）
+ *   { id, type:'fuse',     a, b, rating?, blown? }   保险丝：完好时 0 Ω；>1.5 倍额定熔断（0.5 s）后开路
+ *   { id, type:'lamp',     a, b, resistance? | ratedV, ratedI, thermalExponent? }
+ *   { id, type:'buzzer',   a, b, resistance?, minCurrent?, ratedI? }  蜂鸣器（电流到阈值就响）
+ *   { id, type:'motor',    a, b, resistance? | ratedV, ratedI, stalled?, minCurrent? }
+ *       直流电机：稳态按电阻；堵转（stalled）等效电阻降到 1/3，电流升到 3 倍额定，30 s 烧毁
+ *   { id, type:'led',      a, b, vf, rs?, maxCurrent? }   rs 默认 1 Ω（段一不用，保留给后续段）
+ *   { id, type:'ammeter',  a, b }                    电流表（0 Ω）
+ *   { id, type:'voltmeter',a, b }                    电压表（1e12 Ω）
+ *   { id, type:'capacitor',a, b, capacitance }       直流稳态 = 开路
+ *   { id, type:'inductor', a, b, inductance }        直流稳态 = 0 Ω
+ *
+ * 返回：
+ *   { ok, status, errors, nodeVoltages, elements, dissipatedPower, warnings, diagnostics, iterations }
+ *   status: 'ok' | 'floating' | 'conflict' | 'short' | 'iter_limit' | 'singular' | 'bad'
+ *   errors: [{ code, element?, message }]
+ *     E_FLOATING / E_VSRC_CONFLICT / E_SHORT / E_SRC_LOOP / E_LED_OVERCURRENT /
+ *     E_LED_REVERSED / E_LAMP_OVERLOAD / E_RESISTOR_OVERLOAD / E_ITER_LIMIT / E_BAD
+ *   elements[id] = { current, voltage, power, state, ratio, brightness?, on? }
+ *     state: 'ok' | 'overload'（≥ 90% 额定，临界）| 'burned'（> 100% 额定）| 'reversed' | 'off' | 'open'
+ *     ratio: 实际值 / 额定值；没有额定值的元件为 null
+ */
+'use strict';
+
+const G_MIN = 1e-9;           // LED 关断漏电导（1 GΩ；10 V 下 10 nA，游戏里不可见）
+                              // 不能取 1e-12：全主元阈值会把 1e-12 的合法主元误判为奇异。
+const VOLTMETER_R = 1e12;
+const PIVOT_EPS = 1e-12;      // 相对主元阈值
+const CONTACT_R_OK = 0.05;    // 接触电阻：正常（开关/按钮/换向开关/端子）
+const CONTACT_R_RUSTED = 5;   // 接触电阻：锈蚀 / 老化（段一核心坏件）
+const BATTERY_R = 0.5;        // 电池组内阻（6V 电池组）
+const BATTERY_R_AGED = 8;     // 电池组老化内阻
+const SUPPLY_R = 0.5;         // 电源盒输出内阻
+const SUPPLY_PROTECT_I = 1;   // 电源盒过流保护阈值（A，可被 protectI 覆盖）
+const FUSE_TRIP_RATIO = 1.5;  // 保险丝：1.5 倍额定
+const FUSE_TRIP_TIME = 0.5;   // 保险丝熔断时间（秒）
+const MOTOR_STALL_RATIO = 3;  // 电机堵转电流 = 3 倍额定
+const MOTOR_BURN_TIME = 30;   // 电机堵转烧毁时间（秒）
+
+/* ---------------- 线性方程组：按行归一化的全主元高斯消元 ----------------
+ * 只做行主元不够：LED 关断这类「两条 KCL 在某一对节点上恰好互补」的结构，
+ * 会在后面的列上留下结构零主元，矩阵明明可逆却被误判奇异。
+ * 这里每步在剩余子矩阵里挑 |a|/行尺度 最大的元素做主元，行、列都可以换。 */
+function solveLinear(A, z) {
+  const n = z.length;
+  if (n === 0) return { x: [] };
+  const M = new Array(n);
+  const rowScale = new Array(n);
+  for (let i = 0; i < n; i++) {
+    M[i] = Array.from(A[i]);
+    M[i].push(z[i]);
+    let s = 0;
+    for (let j = 0; j < n; j++) s = Math.max(s, Math.abs(A[i][j]));
+    rowScale[i] = s > 0 ? s : 1;   // 每行按自己的量级归一，电压表 1e-12 和电阻 0.1 才能一起解
+  }
+  const col = new Array(n);
+  for (let i = 0; i < n; i++) col[i] = i;
+  for (let c = 0; c < n; c++) {
+    let pr = c, pc = c, best = 0;
+    for (let r = c; r < n; r++) {
+      const sc = rowScale[r];
+      for (let k = c; k < n; k++) {
+        const v = Math.abs(M[r][k]) / sc;
+        if (v > best) { best = v; pr = r; pc = k; }
+      }
+    }
+    if (!(best > PIVOT_EPS)) return { singular: true, at: c };
+    if (pr !== c) {
+      const t = M[pr]; M[pr] = M[c]; M[c] = t;
+      const ts = rowScale[pr]; rowScale[pr] = rowScale[c]; rowScale[c] = ts;
+    }
+    if (pc !== c) {
+      for (let r = 0; r < n; r++) { const t = M[r][pc]; M[r][pc] = M[r][c]; M[r][c] = t; }
+      const tc = col[pc]; col[pc] = col[c]; col[c] = tc;
+    }
+    const piv = M[c][c];
+    for (let r = c + 1; r < n; r++) {
+      const f = M[r][c] / piv;
+      if (f === 0) continue;
+      for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  const xp = new Array(n);
+  for (let r = n - 1; r >= 0; r--) {
+    let s = M[r][n];
+    for (let c = r + 1; c < n; c++) s -= M[r][c] * xp[c];
+    xp[r] = s / M[r][r];
+  }
+  const x = new Array(n);
+  for (let i = 0; i < n; i++) x[col[i]] = xp[i];
+  for (let i = 0; i < n; i++) if (!Number.isFinite(x[i])) return { singular: true, at: i };
+  return { x };
+}
+
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+/* ---------------- 元件分类 ---------------- */
+const isOpenSwitch = (e) => (e.type === 'switch' || e.type === 'button' || e.type === 'breaker') && e.closed !== true;
+
+/** 零欧支路：两端可以收缩成同一个超节点
+ *  注意：老化的开关/按钮按 5 Ω 接触电阻处理，不能再当零欧收缩。 */
+function isZeroOhm(e) {
+  switch (e.type) {
+    case 'wire':
+    case 'cord':
+    case 'ammeter':
+    case 'inductor':
+      return true;
+    case 'switch':
+    case 'button':
+    case 'breaker':
+      return e.closed === true && e.condition !== 'aged';
+    case 'fuse':
+      return e.blown !== true;
+    case 'vsource':
+      return Math.abs(Number(e.voltage) || 0) < 1e-12;
+    default:
+      return false;
+  }
+}
+
+/** 非零电压源：要引入支路电流未知量 */
+function isActiveSource(e) {
+  return e.type === 'vsource' && Math.abs(Number(e.voltage) || 0) >= 1e-12;
+}
+
+/** 对「有没有地参考」有贡献的元件（电流源、直流电容、电压表都不算通路） */
+function anchorsGround(e) {
+  if (isOpenSwitch(e)) return false;
+  if (e.type === 'fuse' && e.blown === true) return false;
+  if (e.type === 'capacitor') return false;   // 直流开路
+  if (e.type === 'isource') return false;     // 电压任意，不提供参考
+  if (e.type === 'voltmeter') return false;   // 只读数，不定参考
+  return true;
+}
+
+function ratedResistance(e) {
+  if (e.resistance != null) return Math.max(1e-6, Number(e.resistance));
+  const v = Number(e.ratedV), i = Number(e.ratedI);
+  if (v > 0 && i > 0) return v / i;
+  return 100;
+}
+
+function contactResistance(e) {
+  if (e.resistance != null) return Math.max(1e-6, Number(e.resistance));
+  return (e.condition === 'rusted' || e.condition === 'aged') ? CONTACT_R_RUSTED : CONTACT_R_OK;
+}
+
+/** 电池组 / 电源盒：内阻（老化电池 8 Ω） */
+function internalResistance(e) {
+  if (e.internalR != null) return Math.max(0, Number(e.internalR));
+  if (e.type === 'supply') return SUPPLY_R;
+  return e.condition === 'aged' ? BATTERY_R_AGED : BATTERY_R;
+}
+
+/** 电源盒过流保护阈值 */
+function supplyProtectCurrent(e) {
+  if (e.protectI != null) return Math.max(1e-6, Number(e.protectI));
+  return SUPPLY_PROTECT_I;
+}
+
+/** 蜂鸣器 / 电机：稳态按线性电阻，电流过阈值才「响 / 转」
+ *  电机堵转（stalled）= 转子卡住，等效电阻降到 1/3，电流升到 3 倍额定。 */
+function loadResistance(e) {
+  let r;
+  if (e.resistance != null) r = Math.max(1e-6, Number(e.resistance));
+  else if ((e.type === 'motor') && Number(e.ratedV) > 0 && Number(e.ratedI) > 0) r = Number(e.ratedV) / Number(e.ratedI);
+  else r = e.type === 'motor' ? 20 : 100;
+  if (e.type === 'motor' && e.stalled === true) r /= MOTOR_STALL_RATIO;
+  return r;
+}
+
+/* ---------------- 主入口 ---------------- */
+function solveCircuit(circuit, opts) {
+  // 兼容 solveCircuit(nodes, elements) 的写法
+  if (Array.isArray(circuit)) {
+    const els = opts;
+    circuit = { nodes: circuit, elements: els };
+    opts = {};
+  }
+  opts = opts || {};
+  const maxIter = opts.maxIter || 120;
+  const shortCurrent = opts.shortCurrent != null ? opts.shortCurrent : 8;   // 8 A 以上判「被短路」；正常负载（≤1 A）不会误报
+  const lampExponent = opts.lampExponent != null ? opts.lampExponent : 0.4;
+
+  const nodes = Array.isArray(circuit && circuit.nodes) ? circuit.nodes.slice() : [];
+  if (!nodes.length) return bad('没有节点');
+  const groundName = circuit.ground || nodes[0];
+  if (nodes.indexOf(groundName) < 0) return bad('参考地 ' + groundName + ' 不在 nodes 里');
+
+  const rawElements = (circuit.elements || []).filter(Boolean);
+  const nodeSet = new Set(nodes);
+  for (const e of rawElements) {
+    if (!e.id) return bad('有元件缺 id');
+    const ends = e.type === 'spdt' ? [e.common, e.l1, e.l2] : [e.a, e.b];
+    for (const n of ends) {
+      if (!nodeSet.has(n)) return bad('元件 ' + e.id + ' 引用了不存在的节点 ' + n);
+    }
+  }
+  /* 单刀双掷展开成两只开关：公共端 → 掷 1 / 掷 2，只有当前那只闭合。
+     展开后求解器不必知道 SPDT 的存在，零欧收缩、KCL 回填原样可用。 */
+  const elements = expandElements(rawElements);
+  /* 展开会引入内部节点（电池内阻中点 id~m），必须补进节点表，
+     否则内阻会被静默忽略——这是内阻和老化电池模型的地基。 */
+  for (const e of elements) {
+    if (nodes.indexOf(e.a) < 0) nodes.push(e.a);
+    if (nodes.indexOf(e.b) < 0) nodes.push(e.b);
+  }
+
+  /* ---- 1. 超节点收缩：并查集 ---- */
+  const parent = new Map(nodes.map((n) => [n, n]));
+  function find(x) {
+    let r = x;
+    while (parent.get(r) !== r) r = parent.get(r);
+    while (parent.get(x) !== r) { const nx = parent.get(x); parent.set(x, r); x = nx; }
+    return r;
+  }
+  function union(x, y) { const a = find(x), b = find(y); if (a !== b) parent.set(a, b); }
+  for (const e of elements) if (isZeroOhm(e)) union(e.a, e.b);
+
+  /* ---- 2. 浮空检查：收缩后，任何连不到地的部分都无解 ----
+     例外：只靠「断开的开关 / 电压表 / 电容」挂在半空的死胡同节点（双掷开关没选中的那一掷），
+     本身没有电流可走，电压任意——按 0 V 处理并并入地，否则楼梯灯这类电路每换一档都会判浮空。 */
+  {
+    const p2 = new Map(nodes.map((n) => [n, n]));
+    const find2 = (x) => { let r = x; while (p2.get(r) !== r) r = p2.get(r); return r; };
+    const union2 = (x, y) => { const a = find2(x), b = find2(y); if (a !== b) p2.set(a, b); };
+    for (const e of elements) if (anchorsGround(e)) union2(e.a, e.b);
+    const floatingSets = [];
+    const byRoot = new Map();
+    for (const n of nodes) {
+      const r = find2(n);
+      if (!byRoot.has(r)) byRoot.set(r, []);
+      byRoot.get(r).push(n);
+    }
+    for (const [, group] of byRoot) {
+      if (!group.some((n) => find2(n) === find2(groundName))) floatingSets.push(group);
+    }
+    const realFloating = [];
+    for (const group of floatingSets) {
+      if (isDeadEndGroup(group, elements)) {
+        for (const n of group) union(n, groundName);   // 死胡同：没有载流元件，按 0 V 并地
+      } else {
+        realFloating.push(group);
+      }
+    }
+    if (realFloating.length) {
+      return {
+        ok: false, status: 'floating',
+        errors: [mkError('E_FLOATING', '这段电路没接回电池，没有参考地')],
+        nodeVoltages: Object.fromEntries(nodes.map((n) => [n, null])),
+        elements: zeroed(rawElements), dissipatedPower: 0,
+        warnings: ['floating'],
+        diagnostics: { floating: realFloating },
+        iterations: 0
+      };
+    }
+  }
+
+  const rep = new Map(nodes.map((n) => [n, find(n)]));
+  const groundRep = rep.get(groundName);
+
+  /* ---- 3. 电压源检查：两端被零欧路径短接 = 短路；同电压并联 = 合并 ---- */
+  const warnings = [];
+  const merged = new Set();        // 被合并掉的并联电压源 id
+  const sourcePairs = new Map();   // "repA|repB" -> { id, voltage, members: [element] }
+  for (const e of elements) {
+    if (!isActiveSource(e)) continue;
+    const ra = rep.get(e.a), rb = rep.get(e.b);
+    const v = Number(e.voltage) || 0;
+    if (ra === rb) {
+      return {
+        ok: false, status: 'short',
+        errors: [mkError('E_SHORT', '电池两端被零欧路径直接短接', e.id)],
+        nodeVoltages: Object.fromEntries(nodes.map((n) => [n, null])),
+        elements: zeroed(rawElements), dissipatedPower: 0,
+        warnings: ['short:' + e.id],
+        diagnostics: { shortedSource: e.id, note: '电池两端被零欧路径直接短接' },
+        iterations: 0
+      };
+    }
+    const key = ra < rb ? ra + '|' + rb : rb + '|' + ra;
+    // 统一到「小 rep → 大 rep」方向的电压，反接的源要变号再比
+    const vCanon = (rep.get(e.a) === (ra < rb ? ra : rb)) ? v : -v;
+    const prev = sourcePairs.get(key);
+    if (!prev) { sourcePairs.set(key, { id: e.id, voltage: vCanon, members: [e] }); continue; }
+    if (Math.abs(prev.voltage - vCanon) > 1e-9) {
+      // 两个电压不同的理想源并联：物理上无解（谁听谁的）
+      return {
+        ok: false, status: 'conflict',
+        errors: [mkError('E_VSRC_CONFLICT',
+          '两个电源电压不同，不能直接并联（' + prev.id + ' ' + prev.voltage + ' V，' +
+          e.id + ' ' + vCanon + ' V）')],
+        nodeVoltages: Object.fromEntries(nodes.map((n) => [n, null])),
+        elements: zeroed(rawElements), dissipatedPower: 0,
+        warnings: ['parallel_source_conflict'],
+        diagnostics: { conflict: { first: prev.id, second: e.id, voltages: [prev.voltage, v] } },
+        iterations: 0
+      };
+    }
+    merged.add(e.id);
+    prev.members.push(e);
+    warnings.push('parallel_source_merged');
+  }
+
+  /* ---- 4. 未知量编号：电压源支路电流在前，超节点电压在后 ----
+     支路电流的系数恒为 ±1，放前面做主元，避免「节点只靠理想源接住」时
+     主元被 1e-12 量级的高阻项拖垮（MNA 的常规排序技巧）。 */
+  const reps = [...new Set(nodes.map((n) => rep.get(n)))];
+  let next = 0;
+  const srcIdx = new Map();
+  for (const e of elements) {
+    if (isActiveSource(e) && !merged.has(e.id)) srcIdx.set(e.id, next++);
+  }
+  const repIdx = new Map();
+  for (const r of reps) repIdx.set(r, r === groundRep ? -1 : next++);
+  const unknownCount = reps.length - 1;
+  const size = next;
+
+  /* ---- 5. 非线性状态 ---- */
+  const ledOn = new Map();
+  const lampR = new Map();
+  for (const e of elements) {
+    if (e.type === 'led') ledOn.set(e.id, false);
+    if (e.type === 'lamp') lampR.set(e.id, ratedResistance(e));
+  }
+
+  let prevV = null;
+  let iterations = 0;
+  let converged = false;
+  let usedGmin = false;
+  const srcCount = srcIdx.size;
+  let lasx = null;
+
+  for (; iterations < maxIter; iterations++) {
+    const A = Array.from({ length: size }, () => new Float64Array(size));
+    const z = new Float64Array(size);
+
+    const nodeOf = (n) => repIdx.get(rep.get(n));
+    const addG = (a, b, g) => {
+      const ia = nodeOf(a), ib = nodeOf(b);
+      if (ia >= 0) A[ia][ia] += g;
+      if (ib >= 0) A[ib][ib] += g;
+      if (ia >= 0 && ib >= 0) { A[ia][ib] -= g; A[ib][ia] -= g; }
+    };
+    const addI = (a, b, cur) => { // 恒定电流从 a 流向 b
+      const ia = nodeOf(a), ib = nodeOf(b);
+      if (ia >= 0) z[ia] -= cur;
+      if (ib >= 0) z[ib] += cur;
+    };
+
+    for (const e of elements) {
+      switch (e.type) {
+        case 'resistor': addG(e.a, e.b, 1 / Math.max(1e-6, Number(e.resistance) || 0)); break;
+        case 'contact': addG(e.a, e.b, 1 / contactResistance(e)); break;
+        case 'switch':
+        case 'button':
+        case 'breaker':
+          // 只有「老化且闭合」的开关才以 5 Ω 参与求解；正常闭合按零欧收缩
+          if (e.closed === true && e.condition === 'aged') addG(e.a, e.b, 1 / CONTACT_R_RUSTED);
+          break;
+        case 'motor':
+        case 'buzzer': addG(e.a, e.b, 1 / loadResistance(e)); break;
+        case 'lamp': addG(e.a, e.b, 1 / Math.max(1e-6, lampR.get(e.id))); break;
+        case 'led': {
+          const vf = Number(e.vf) || 1.8;
+          const rs = Math.max(1e-6, e.rs != null ? Number(e.rs) : 1);
+          if (ledOn.get(e.id)) { addG(e.a, e.b, 1 / rs); addI(e.a, e.b, -vf / rs); }
+          else addG(e.a, e.b, G_MIN);
+          break;
+        }
+        case 'voltmeter': break; // 理想电压表 = 开路，读数直接用两端电压差
+        case 'capacitor': break; // 直流稳态开路
+        case 'isource': addI(e.a, e.b, Number(e.current) || 0); break;
+        case 'vsource': {
+          if (merged.has(e.id)) break;
+          if (Number(e.internalR) > 0) warnings.push('internal_r_ignored:' + e.id);
+          const k = srcIdx.get(e.id);
+          const ia = nodeOf(e.a), ib = nodeOf(e.b);
+          if (ia >= 0) { A[ia][k] += 1; A[k][ia] += 1; }
+          if (ib >= 0) { A[ib][k] -= 1; A[k][ib] -= 1; }
+          z[k] += Number(e.voltage) || 0;
+          break;
+        }
+        default: break; // 零欧支路已经收缩，没有印章
+      }
+    }
+
+    let solved = solveLinear(A, z);
+    if (solved.singular) {
+      // 退化拓扑（某节点只被理想源接住，其余连接都是关断 LED 的 Gmin）：
+      // 给节点行加一点对地微电导再解，读数误差 ~1e-9 量级，游戏里可忽略。
+      usedGmin = true;
+      for (let i = srcCount; i < size; i++) {
+        A[i][i] += 1e-9 * Math.max(Math.abs(A[i][i]), 1e-6);
+      }
+      solved = solveLinear(A, z);
+    }
+    if (solved.singular) {
+      // 收缩 + 微电导之后还奇异：只可能是电压源成环（如两只电池串成圈）
+      if (opts._noRetry) {
+        return {
+          ok: false, status: 'singular',
+          errors: [mkError('E_SRC_LOOP', '电压源成环，无唯一解（电池串成圈接错了）')],
+          nodeVoltages: Object.fromEntries(nodes.map((n) => [n, null])),
+          elements: zeroed(rawElements), dissipatedPower: 0,
+          warnings: warnings.concat('singular'),
+          diagnostics: { pivot: solved.at, note: '电压源成环，无唯一解' },
+          iterations
+        };
+      }
+      return retryWithSeriesR(circuit, opts, solved.at);
+    }
+    lasx = solved.x;
+
+    const Vrep = new Map();
+    for (const r of reps) Vrep.set(r, repIdx.get(r) < 0 ? 0 : solved.x[repIdx.get(r)]);
+    const V = {};
+    for (const n of nodes) V[n] = Vrep.get(rep.get(n));
+
+    let changed = false;
+    for (const e of elements) {
+      if (e.type === 'led') {
+        const on = ledOn.get(e.id);
+        const vab = V[e.a] - V[e.b];
+        const vf = Number(e.vf) || 1.8;
+        let shouldOn = vab > vf;
+        if (shouldOn !== on && Math.abs(vab - vf) < 1e-6) shouldOn = on; // 阈值上的颤振
+        if (shouldOn !== on) { ledOn.set(e.id, shouldOn); changed = true; }
+      } else if (e.type === 'lamp' && e.ratedV && e.ratedI) {
+        const R0 = ratedResistance(e);
+        const vab = Math.abs(V[e.a] - V[e.b]);
+        const target = R0 * clamp(Math.pow(vab / Number(e.ratedV), lampExponent), 0.25, 2.5);
+        const cur = lampR.get(e.id);
+        const damped = cur * 0.5 + target * 0.5;
+        if (Math.abs(damped - cur) > 1e-7 * Math.max(1, cur)) changed = true;
+        lampR.set(e.id, damped);
+      }
+    }
+
+    let dv = 0;
+    if (prevV) for (const n of nodes) dv = Math.max(dv, Math.abs(V[n] - prevV[n]));
+    prevV = V;
+    if (iterations > 0 && !changed && dv < 1e-9) { converged = true; iterations++; break; }
+  }
+  if (!converged && iterations >= maxIter) warnings.push('iter_limit');
+  if (usedGmin) warnings.push('weak_connection');
+
+  /* ---- 6. 出结果 ---- */
+  const V = prevV || {};
+  const out = {};
+  const knownLeaving = new Map(); // 原节点 -> 已知离开的电流（零欧支路之外）
+  const bump = (n, i) => knownLeaving.set(n, (knownLeaving.get(n) || 0) + i);
+
+  for (const e of elements) {
+    const vab = V[e.a] - V[e.b];
+    let cur = 0, extra = {};
+    switch (e.type) {
+      case 'resistor': cur = vab / Math.max(1e-6, Number(e.resistance) || 0); break;
+      case 'contact': cur = vab / contactResistance(e); break;
+      case 'motor':
+      case 'buzzer': cur = vab / loadResistance(e); break;
+      case 'lamp': cur = vab / Math.max(1e-6, lampR.get(e.id)); break;
+      case 'led': {
+        const on = ledOn.get(e.id);
+        const vf = Number(e.vf) || 1.8;
+        const rs = Math.max(1e-6, e.rs != null ? Number(e.rs) : 1);
+        cur = on ? (vab - vf) / rs : vab * G_MIN;
+        extra.on = !!on;
+        break;
+      }
+      case 'voltmeter': cur = 0; break;
+      case 'capacitor': cur = 0; break;
+      case 'isource': cur = Number(e.current) || 0; break;
+      case 'vsource': {
+        if (merged.has(e.id)) { cur = 0; break; }
+        const k = srcIdx.get(e.id);
+        cur = k != null && lasx ? lasx[k] : 0;
+        break;
+      }
+      case 'switch':
+      case 'button':
+      case 'breaker':
+        cur = (e.closed === true && e.condition === 'aged') ? vab / CONTACT_R_RUSTED : 0;
+        break;
+      default: break; // 其余零欧支路在下面回填
+    }
+    if (!Number.isFinite(cur)) cur = 0;
+    out[e.id] = { current: cur, voltage: vab, power: vab * cur };
+    if (e.type === 'lamp' && e.ratedV && e.ratedI) {
+      const pr = Number(e.ratedV) * Number(e.ratedI);
+      out[e.id].brightness = clamp(Math.abs(vab * cur) / pr, 0, 1.5);
+      out[e.id].on = Math.abs(vab * cur) > 0.02 * pr;
+    }
+    if (e.type === 'led') out[e.id].on = !!extra.on;
+    if (e.type === 'motor' || e.type === 'buzzer') {
+      const minI = e.minCurrent != null ? Number(e.minCurrent) : (e.type === 'motor' ? 0.02 : 0.005);
+      out[e.id].on = Math.abs(cur) >= minI;
+    }
+    if (!isZeroOhm(e)) { bump(e.a, out[e.id].current); bump(e.b, -out[e.id].current); }
+  }
+
+  /* ---- 7. 零欧支路电流回填：每个超节点内取生成树，KCL 自下而上推 ---- */
+  const zvEdges = elements.filter((e) => isZeroOhm(e) && !merged.has(e.id));
+  fillZeroOhmCurrents(nodes, rep, zvEdges, knownLeaving, out);
+
+  /* ---- 7b. 同压并联电压源：整组电流按只数均分（两只 1.5 V 电池并联各出一半） ---- */
+  for (const [, group] of sourcePairs) {
+    const members = group.members;
+    if (members.length < 2) continue;
+    const repEl = members[0];
+    const ra = rep.get(repEl.a), rb = rep.get(repEl.b);
+    const minRep = ra < rb ? ra : rb;
+    const repSign = rep.get(repEl.a) === minRep ? 1 : -1;
+    const repRec = out[repEl.id];
+    const totalCanonical = (repRec ? repRec.current : 0) * repSign;
+    for (const m of members) {
+      const s = rep.get(m.a) === minRep ? 1 : -1;
+      const cur = (totalCanonical / members.length) * s;
+      out[m.id].current = cur;
+      out[m.id].power = out[m.id].voltage * cur;
+    }
+  }
+
+  /* ---- 8. 元件状态 + 告警 + 错误码 ---- */
+  const errors = [];
+  const tripped = [];          // 过流熔断的保险丝（熔断后要按开路重新解一次）
+  let shorted = false;
+  for (const e of elements) {
+    const rec = out[e.id];
+    if (!rec) continue;
+    const I = Math.abs(rec.current);
+    let state = 'ok', ratio = null;
+    if (e.type === 'lamp') {
+      const ratedI = Number(e.ratedI);
+      if (ratedI > 0) {
+        ratio = I / ratedI;
+        state = ratio > 1 + 1e-9 ? 'burned' : ratio > 0.9 ? 'overload' : (I < 1e-9 ? 'off' : 'ok');
+      }
+      if (state === 'burned') {
+        warnings.push('lamp_overload:' + e.id);
+        errors.push(mkError('E_LAMP_OVERLOAD', '灯泡超过额定电流 ' + Math.round(ratio * 100) + '%', e.id));
+      }
+    } else if (e.type === 'motor' || e.type === 'buzzer') {
+      const ratedI = Number(e.ratedI);
+      if (ratedI > 0) {
+        ratio = I / ratedI;
+        if (e.type === 'motor' && (e.stalled === true || ratio >= MOTOR_STALL_RATIO)) {
+          state = 'stalled';
+          warnings.push('motor_stalled:' + e.id);
+          errors.push(mkError('E_MOTOR_STALLED', '电机堵转（电流 ' + ratio.toFixed(1) + ' 倍额定，' + MOTOR_BURN_TIME + ' 秒后烧毁）', e.id));
+        } else {
+          state = ratio > 1 + 1e-9 ? 'burned' : ratio > 0.9 ? 'overload' : (I < 1e-9 ? 'off' : 'ok');
+        }
+      }
+      if (state === 'burned') {
+        warnings.push((e.type === 'motor' ? 'motor_overload:' : 'buzzer_overload:') + e.id);
+        errors.push(mkError('E_DEVICE_OVERCURRENT', (e.type === 'motor' ? '电机' : '蜂鸣器') +
+          '超过额定电流 ' + Math.round(ratio * 100) + '%', e.id));
+      }
+    } else if (e.type === 'led') {
+      const maxI = e.maxCurrent != null ? Number(e.maxCurrent) : 0.02;
+      if (rec.voltage < -0.5) {
+        state = 'reversed';
+        errors.push(mkError('E_LED_REVERSED', 'LED 接反了（反偏 ' + rec.voltage.toFixed(2) + ' V）', e.id));
+      } else if (!rec.on) {
+        state = 'off';
+      } else if (maxI > 0) {
+        ratio = I / maxI;
+        state = ratio > 1 + 1e-9 ? 'burned' : ratio > 0.9 ? 'overload' : 'ok';
+        if (state === 'burned') {
+          warnings.push('led_overload:' + e.id);
+          errors.push(mkError('E_LED_OVERCURRENT', 'LED 电流超过额定 ' + Math.round(ratio * 100) + '%', e.id));
+        }
+      }
+    } else if (e.type === 'fuse') {
+      if (e.blown === true) {
+        state = 'burned';
+        rec.current = 0;
+      } else {
+        const rating = Number(e.rating) || 1;
+        ratio = I / rating;
+        // 元件表：1.5 倍额定、0.5 秒熔断
+        if (I > rating * FUSE_TRIP_RATIO) { state = 'burned'; tripped.push(e.id); }
+      }
+    } else if (e.type === 'resistor') {
+      const pr = Number(e.powerRating);
+      if (pr > 0) {
+        ratio = Math.abs(rec.power) / pr;
+        state = ratio > 1 + 1e-9 ? 'burned' : ratio > 0.9 ? 'overload' : 'ok';
+        if (state === 'burned') errors.push(mkError('E_RESISTOR_OVERLOAD', '电阻功率超过额定 ' + Math.round(ratio * 100) + '%', e.id));
+      }
+    } else if (e.type === 'vsource') {
+      if (I > shortCurrent) {
+        state = 'short'; ratio = I / shortCurrent; shorted = true;
+        warnings.push('short:' + reportId(e));
+        errors.push(mkError('E_SHORT', '电池被短路，电流 ' + I.toFixed(1) +
+          ' A（保护上限 ' + shortCurrent.toFixed(1) + ' A），先断开短路线', reportId(e)));
+      }
+    } else if (e.type === 'switch' || e.type === 'button' || e.type === 'breaker') {
+      state = e.closed ? 'ok' : 'open';
+    } else if (e.type === 'capacitor') {
+      state = 'open';
+    }
+    rec.state = state;
+    rec.ratio = ratio;
+  }
+
+  /* 电源盒过流保护：电流超阈值 → 输出断开，面板等玩家按复位 */
+  const protectedSupplies = [];
+  const protectTrips = [];
+  for (const e of rawElements) {
+    if (e.type !== 'supply' || e.protected === true) continue;
+    const v = out[e.id + '~v'];
+    if (!v) continue;
+    const I = Math.abs(v.current);
+    const limit = supplyProtectCurrent(e);
+    if (I > limit) {
+      protectedSupplies.push(e.id);
+      protectTrips.push({ id: e.id, current: I, limit: limit });
+      warnings.push('supply_protect:' + e.id);
+      errors.push(mkError('E_SUPPLY_PROTECT', '电源盒过流保护跳闸（' + I.toFixed(2) +
+        ' A，上限 ' + limit.toFixed(2) + ' A），先排除短路再按复位', e.id));
+    }
+  }
+
+  /* 保险丝熔断 / 电源盒跳闸：按断开后的电路重新解一次（只重解一次，防止连锁） */
+  if ((tripped.length || protectedSupplies.length) && !opts._fuseGuard) {
+    const elements2 = rawElements.map((e) => {
+      if (tripped.indexOf(e.id) >= 0) return Object.assign({}, e, { blown: true });
+      if (protectedSupplies.indexOf(e.id) >= 0) return Object.assign({}, e, { protected: true });
+      return e;
+    });
+    const r2 = solveCircuit({ nodes, ground: groundName, elements: elements2 }, Object.assign({}, opts, { _fuseGuard: true }));
+    if (r2 && r2.status !== 'bad' && r2.status !== 'singular') {
+      for (const id of tripped) {
+        if (r2.elements[id]) { r2.elements[id].state = 'burned'; r2.elements[id].ratio = null; }
+      }
+      for (const id of protectedSupplies) {
+        if (r2.elements[id]) r2.elements[id].state = 'protected';
+      }
+      if (tripped.length) {
+        r2.errors = (r2.errors || []).concat(mkError('E_FUSE_BLOWN', '保险丝熔断：' + tripped.join('、'), tripped[0]));
+        r2.warnings.push('fuse_blown:' + tripped.join(','));
+      }
+      if (protectedSupplies.length) {
+        const trip = protectTrips[0] || null;
+        const num = trip ? '（' + trip.current.toFixed(2) + ' A，上限 ' + trip.limit.toFixed(2) + ' A）' : '';
+        r2.errors = (r2.errors || []).concat(mkError('E_SUPPLY_PROTECT',
+          '电源盒过流保护跳闸：' + protectedSupplies.join('、') + num + '，按复位才能恢复', protectedSupplies[0]));
+        r2.warnings.push('supply_protect:' + protectedSupplies.join(','));
+      }
+      r2.diagnostics = Object.assign({}, r2.diagnostics, {
+        blownFuses: tripped, protectedSupplies, protectTrips
+      });
+      return r2;
+    }
+    /* 重解失败就退回跳闸前的结果，但保留标记 */
+    for (const id of tripped) {
+      if (out[id]) out[id].state = 'burned';
+      warnings.push('fuse_blown:' + id);
+      errors.push(mkError('E_FUSE_BLOWN', '保险丝熔断', id));
+    }
+  }
+
+  /* ---- 9. SPDT 结果合并回单只开关 ---- */
+  for (const e of rawElements) {
+    if (e.type !== 'spdt') continue;
+    const pos = Number(e.position) === 1 ? 1 : 0;
+    const active = out[e.id + '@0'] && pos === 0 ? out[e.id + '@0'] : out[e.id + '@1'];
+    const na = V[e.common] != null ? V[e.common] : 0;
+    const nb = (pos === 0 ? V[e.l1] : V[e.l2]);
+    delete out[e.id + '@0'];
+    delete out[e.id + '@1'];
+    out[e.id] = {
+      current: active ? active.current : 0,
+      voltage: na - (nb != null ? nb : 0),
+      power: 0,
+      state: 'ok', ratio: null, position: pos
+    };
+  }
+
+  let dissipated = 0;
+  for (const e of elements) {
+    if (e.type === 'resistor' || e.type === 'lamp' || e.type === 'led' ||
+        e.type === 'motor' || e.type === 'buzzer' || e.type === 'contact') {
+      dissipated += Math.abs((out[e.id] || {}).power || 0);
+    }
+  }
+
+  /* ---- 9b. 电池组 / 隔离电源：把「理想源 + 内阻」折回一只电池（端电压、总电流） ---- */
+  for (const e of rawElements) {
+    if (e.type !== 'battery' && e.type !== 'supply') continue;
+    if (e.type === 'supply' && e.protected === true) {
+      // 跳闸后的电源盒：两端开路，面板显示「已保护」
+      delete out[e.id + '~open'];
+      out[e.id] = {
+        current: 0, voltage: (V[e.a] || 0) - (V[e.b] || 0), power: 0,
+        state: 'protected', ratio: null, protected: true
+      };
+      continue;
+    }
+    const v = out[e.id + '~v'], rr = out[e.id + '~r'];
+    if (!v || !rr) continue;
+    const Vt = V[e.a] - V[e.b];
+    out[e.id] = { current: v.current, voltage: Vt, power: Vt * v.current, state: v.state, ratio: v.ratio };
+    delete out[e.id + '~v'];
+    delete out[e.id + '~r'];
+  }
+
+  const status = shorted ? 'short' : warnings.includes('iter_limit') ? 'iter_limit' : 'ok';
+  if (status === 'iter_limit') errors.push(mkError('E_ITER_LIMIT', '非线性迭代未收敛（超过 ' + maxIter + ' 轮）'));
+  if (warnings.includes('weak_connection')) errors.push(mkError('E_WEAK_CONNECTION', '有节点只靠理想源接住，读数可能有微小误差'));
+
+  return {
+    ok: status === 'ok',
+    status,
+    errors,
+    nodeVoltages: V,
+    elements: out,
+    dissipatedPower: dissipated,
+    warnings,
+    diagnostics: { supernodes: reps.length, unknowns: unknownCount, iterations },
+    iterations
+  };
+}
+
+/* ---------------- 零欧支路电流回填 ---------------- */
+function fillZeroOhmCurrents(nodes, rep, zvEdges, knownLeaving, out) {
+  // 每个超节点一组；组内零欧支路图是连通的（收缩的定义）
+  const groups = new Map();
+  for (const n of nodes) {
+    const r = rep.get(n);
+    if (!groups.has(r)) groups.set(r, new Set());
+    groups.get(r).add(n);
+  }
+  for (const [root, members] of groups) {
+    const incident = new Map();
+    for (const n of members) incident.set(n, []);
+    for (const e of zvEdges) {
+      if (!members.has(e.a) || !members.has(e.b)) continue;
+      incident.get(e.a).push(e);
+      incident.get(e.b).push(e);
+    }
+    // BFS 生成树
+    const order = [root];
+    const seen = new Set([root]);
+    const treeEdge = new Map();   // 子节点 -> 连向父节点的零欧支路
+    for (let qi = 0; qi < order.length; qi++) {
+      const u = order[qi];
+      for (const e of incident.get(u)) {
+        const w = e.a === u ? e.b : e.a;
+        if (seen.has(w)) continue;
+        seen.add(w);
+        treeEdge.set(w, e);
+        order.push(w);
+      }
+    }
+    const acc = new Map();
+    for (const n of members) acc.set(n, knownLeaving.get(n) || 0);
+    for (let qi = order.length - 1; qi >= 0; qi--) {
+      const u = order[qi];
+      const e = treeEdge.get(u);
+      if (!e) continue; // 根
+      const parentNode = e.a === u ? e.b : e.a;
+      // KCL：acc[u] + sign_u * f = 0，f 是这条支路 a→b 的电流
+      const signU = e.a === u ? 1 : -1;
+      const f = -acc.get(u) / signU;
+      out[e.id] = { current: f, voltage: 0, power: 0 };
+      const signP = e.a === parentNode ? 1 : -1;
+      acc.set(parentNode, acc.get(parentNode) + signP * f);
+    }
+    // 非生成树的零欧支路（环上的弦）：按 0 处理
+    for (const e of zvEdges) {
+      if (!members.has(e.a)) continue;
+      if (out[e.id]) continue;
+      out[e.id] = { current: 0, voltage: 0, power: 0 };
+    }
+  }
+  // 不在任何超节点组内的（理论上不会有）
+  for (const e of zvEdges) if (!out[e.id]) out[e.id] = { current: 0, voltage: 0, power: 0 };
+}
+
+/* ---------------- 兜底：电压源成环时串 1 µΩ 再解 ---------------- */
+function retryWithSeriesR(circuit, opts, pivot) {
+  const nodes = circuit.nodes.slice();
+  const elements = [];
+  let k = 0;
+  for (const e of circuit.elements) {
+    if (e.type === 'vsource' && Math.abs(Number(e.voltage) || 0) >= 1e-12) {
+      const mid = '__vs' + (k++);
+      nodes.push(mid);
+      elements.push({ id: e.id + '_src', type: 'vsource', a: e.a, b: mid, voltage: Number(e.voltage) || 0 });
+      elements.push({ id: e.id, type: 'resistor', a: mid, b: e.b, resistance: 1e-6, _reportAs: e.id });
+    } else {
+      elements.push(e);
+    }
+  }
+  const r2 = solveCircuit({ nodes, ground: circuit.ground, elements }, Object.assign({}, opts, { _noRetry: true }));
+  if (r2 && r2.status === 'ok') {
+    // 把结果搬回原元件 id
+    const merged2 = {};
+    for (const [id, v] of Object.entries(r2.elements)) merged2[id.replace(/_src$/, '')] = v;
+    r2.elements = merged2;
+    r2.warnings.push('source_loop_gmin');
+    r2.diagnostics.pivot = pivot;
+  }
+  return r2;
+}
+
+/* ---------------- 电池组：内阻 > 0 时展开成「理想源 + 串联电阻」 ----------------
+ * 这样短路电流被内阻限制（不会出现 5 V / 0 Ω = 无穷大），保险丝也才有得可熔。 */
+function expandElements(rawElements) {
+  const out = [];
+  for (const e of rawElements) {
+    if (e.type === 'battery' || e.type === 'supply') {
+      // 电源盒过流保护已跳闸：输出断开（面板上只能按复位）
+      if (e.type === 'supply' && e.protected === true) {
+        out.push({ id: e.id + '~open', type: 'switch', a: e.a, b: e.b, closed: false, _parent: e.id });
+        continue;
+      }
+      const ir = internalResistance(e);
+      if (ir > 0) {
+        const mid = e.id + '~m';
+        out.push({ id: e.id + '~v', type: 'vsource', a: e.a, b: mid, voltage: Number(e.voltage) || 0, _parent: e.id });
+        out.push({ id: e.id + '~r', type: 'resistor', a: mid, b: e.b, resistance: ir, _parent: e.id });
+      } else {
+        out.push({ id: e.id, type: 'vsource', a: e.a, b: e.b, voltage: Number(e.voltage) || 0 });
+      }
+    } else if (e.type === 'spdt') {
+      const pos = Number(e.position) === 1 ? 1 : 0;
+      const extra = e.condition === 'aged' ? { condition: 'aged' } : {};
+      out.push(Object.assign({ id: e.id + '@0', type: 'switch', a: e.common, b: e.l1, closed: pos === 0, _spdt: e.id }, extra));
+      out.push(Object.assign({ id: e.id + '@1', type: 'switch', a: e.common, b: e.l2, closed: pos === 1, _spdt: e.id }, extra));
+    } else out.push(e);
+  }
+  return out;
+}
+
+function reportId(e) { return e._spdt || e._parent || e.id; }
+
+/** 死胡同子网：组内只有断开的开关 / 电压表 / 电容，没有载流元件，也没有元件跨出组外 */
+function isDeadEndGroup(group, elements) {
+  const inGroup = new Set(group);
+  for (const e of elements) {
+    const na = inGroup.has(e.a), nb = inGroup.has(e.b);
+    if (!na && !nb) continue;
+    if (e.type === 'switch' && e.closed !== true) continue;
+    if (e.type === 'voltmeter' || e.type === 'capacitor') continue;
+    return false;
+  }
+  return true;
+}
+
+function mkError(code, message, element) {
+  const err = { code, message };
+  if (element != null) err.element = element;
+  return err;
+}
+
+function zeroed(elements) {
+  const out = {};
+  for (const e of elements) if (e && e.id) out[e.id] = { current: 0, voltage: 0, power: 0, state: 'ok', ratio: null };
+  return out;
+}
+
+function bad(msg) {
+  return {
+    ok: false, status: 'bad',
+    errors: [mkError('E_BAD', msg)],
+    nodeVoltages: {}, elements: {}, dissipatedPower: 0, warnings: [msg], diagnostics: {}, iterations: 0
+  };
+}
+
+module.exports = {
+  solveCircuit, VOLTMETER_R, G_MIN,
+  CONTACT_R_OK, CONTACT_R_RUSTED, BATTERY_R, BATTERY_R_AGED,
+  SUPPLY_R, SUPPLY_PROTECT_I, FUSE_TRIP_RATIO, FUSE_TRIP_TIME,
+  MOTOR_STALL_RATIO, MOTOR_BURN_TIME
+};
+  };
+  __defs['fault.js'] = function(module, exports, require) {
+/**
+ * fault.js —— 故障注入（工单的「客户家原样」由这里生成）
+ *
+ * 关卡数据不写一盘「坏的电路」，而是写：
+ *   base   —— 这台电器健康时的接线（玩家要修回的目标形态之一）
+ *   faults —— 哪一颗/哪一段坏了（策划写「第 X 段线断了」「某件成了坏件值」「某颗装反」）
+ * 初始电路 = applyFaults(base, faults)，玩家每改一次就重新解一次。
+ *
+ * 故障字段：
+ *   { "op": "remove", "element": "W3", "note": "门口这截线断了" }        整件/整段拿掉（断线、丢件）
+ *   { "op": "set",    "element": "L2", "fields": { "ratedV": 12 }, "note": "换错灯泡" }
+ *   { "op": "swap",   "element": "D1", "note": "装反了" }                 交换 a / b（有极性的件）
+ *   { "op": "age",    "element": "C1", "note": "接线端子锈了" }           contact/开关/电池 老化
+ *   { "op": "blow",   "element": "F1", "note": "保险丝已经烧了" }         fuse.blown = true
+ *   { "op": "add",    "element": { "id": "W9", "type": "wire", "a": "L", "b": "gnd" },
+ *     "note": "灯座里多搭了一截线" }                                      凭空多一件（装错、遗留短路）
+ *
+ * 老化口径（元件表第 4 节）：
+ *   contact / switch / button / spdt → condition:'aged'（接触电阻 5 Ω）
+ *   电池组 → condition:'aged'（内阻 8 Ω）
+ *   电源盒是密封件，不老化、不换件，只拔插和复位。
+ *
+ * 接口：
+ *   applyFaults(base, faults)       -> 初始电路（深拷贝，不改 base）
+ *   validateFaults(base, faults)    -> 问题列表（空数组 = 合法）
+ *   describeFault(f)                -> 给工单板/复盘看的一句话
+ */
+'use strict';
+
+function clone(c) { return JSON.parse(JSON.stringify(c)); }
+
+const OPS = ['remove', 'set', 'swap', 'age', 'blow', 'add'];
+const AGABLE = ['contact', 'switch', 'button', 'spdt', 'battery'];
+
+function applyFaults(base, faults) {
+  const c = clone(base);
+  for (const f of faults || []) {
+    if (f.op === 'add') {
+      const el = clone(f.element || {});
+      if (!el.id) throw new Error('add 故障缺少 element.id');
+      if (c.elements.some((x) => x.id === el.id)) throw new Error('add 故障的 id 已存在：' + el.id);
+      c.elements.push(el);
+      for (const n of (el.type === 'spdt' ? [el.common, el.l1, el.l2] : [el.a, el.b])) {
+        if (n != null && c.nodes.indexOf(n) < 0) c.nodes.push(n);
+      }
+      continue;
+    }
+    const i = c.elements.findIndex((e) => e.id === f.element);
+    if (i < 0) throw new Error('故障引用了不存在的元件：' + f.element);
+    const e = c.elements[i];
+    switch (f.op) {
+      case 'remove':
+        c.elements.splice(i, 1);
+        break;
+      case 'set':
+        Object.assign(e, f.fields || {});
+        break;
+      case 'swap': {
+        const t = e.a; e.a = e.b; e.b = t;
+        break;
+      }
+      case 'age':
+        e.condition = f.condition || 'aged';
+        break;
+      case 'blow':
+        e.blown = true;
+        break;
+      default:
+        throw new Error('未知故障操作：' + f.op);
+    }
+  }
+  return c;
+}
+
+function validateFaults(base, faults) {
+  const problems = [];
+  const ids = new Set((base.elements || []).map((e) => e.id));
+  const seen = new Set();
+  (faults || []).forEach((f, idx) => {
+    const tag = '故障 #' + (idx + 1) + '（' + (f.element && f.element.id ? f.element.id : f.element || '?') + '）';
+    if (OPS.indexOf(f.op) < 0) problems.push(tag + '：未知操作 ' + f.op);
+    if (f.op === 'add') {
+      const el = f.element;
+      if (!el || typeof el !== 'object' || !el.id || !el.type) { problems.push(tag + '：add 需要完整的 element（id/type）'); return; }
+      if (ids.has(el.id) || seen.has(el.id)) problems.push(tag + '：add 的 id 与现有元件重复');
+      if (base.nodes && (el.type === 'spdt' ? [el.common, el.l1, el.l2] : [el.a, el.b]).some((n) => base.nodes.indexOf(n) < 0)) {
+        problems.push(tag + '：add 引用了 base 里不存在的节点');
+      }
+      seen.add(el.id);
+      return;
+    }
+    if (!f.element) problems.push(tag + '：缺 element');
+    else if (!ids.has(f.element)) problems.push(tag + '：base 里没有这个元件');
+    if (seen.has(f.element)) problems.push(tag + '：同一元件被注入了多次故障');
+    seen.add(f.element);
+    if (f.op === 'set' && (!f.fields || !Object.keys(f.fields).length)) problems.push(tag + '：set 没有给 fields');
+    if (f.op === 'swap') {
+      const e = (base.elements || []).find((x) => x.id === f.element);
+      if (e && (e.type === 'wire' || e.type === 'cord' || e.type === 'fuse' || e.type === 'switch' || e.type === 'button')) {
+        problems.push(tag + '：这类件没有极性，装反没有意义');
+      }
+    }
+    if (f.op === 'age') {
+      const e = (base.elements || []).find((x) => x.id === f.element);
+      if (e && AGABLE.indexOf(e.type) < 0) problems.push(tag + '：只有 ' + AGABLE.join('/') + ' 能老化');
+      if (e && e.type === 'supply') problems.push(tag + '：电源盒是密封件，不老化');
+    }
+    if (f.op === 'blow') {
+      const e = (base.elements || []).find((x) => x.id === f.element);
+      if (e && e.type !== 'fuse') problems.push(tag + '：只有 fuse（保险丝）能烧断');
+    }
+  });
+  return problems;
+}
+
+function describeFault(f) {
+  const n = f.note ? '：' + f.note : '';
+  switch (f.op) {
+    case 'remove': return f.element + ' 这一段断了 / 不见了' + n;
+    case 'set': return f.element + ' 参数不对（' + JSON.stringify(f.fields) + '）' + n;
+    case 'swap': return f.element + ' 装反了' + n;
+    case 'age': return f.element + ' 老化（接触电阻变大 / 内阻变大）' + n;
+    case 'blow': return f.element + ' 保险丝已熔断' + n;
+    case 'add': return '机器里多出一件 ' + (f.element && f.element.id) + n;
+    default: return String(f.op) + ' ' + (f.element || '') + n;
+  }
+}
+
+module.exports = { applyFaults, validateFaults, describeFault, OPS, AGABLE };
+  };
+  __defs['meter.js'] = function(module, exports, require) {
+/**
+ * meter.js —— 万用表三档（玩家在游戏里唯一的「眼睛」）
+ *
+ * 读数是真算出来的，不是查表：
+ *
+ *   1. voltage（直流电压档）
+ *      高阻测两点电压：表笔相当于 1 TΩ，对电路几乎没影响。
+ *      读数 = V(a) − V(b)。
+ *      会用「空载电压」骗人：接触电阻锈了，空载照样读到满电压。
+ *
+ *   2. loadedVoltage（带载电压档）
+ *      在表笔两端并一只负载电阻（默认 10 Ω，可配 loadR）再测电压。
+ *      虚电立刻塌下来——这就是段一教「接触不良」的关键一档。
+ *
+ *   3. continuity（通断档）
+ *      按「断电等效」测电阻：电池按内阻、理想电压源短路、电流源开路；
+ *      两端各接 1 TΩ 对地做参考，注入 1 mA 试流，读数 R = V / 1 mA。
+ *      R ≤ 50 Ω 判「通」（蜂鸣），R > 1e9 Ω 判「开路」。
+ *      注意：灯泡冷态电阻只有额定的 1/4，灯丝好在回路里也会「通」，这是真实行为。
+ *
+ * 接口：
+ *   readMeter(circuit, { mode, a, b, loadR? }) -> { ok, mode, reading, unit, beep?, ... }
+ *   formatReading(res) -> 显示字符串
+ */
+'use strict';
+
+const { solveCircuit } = require('./solver.js');
+
+const MODES = ['continuity', 'voltage', 'loadedVoltage'];
+const BEEP_MAX_OHM = 50;
+const OPEN_OHM = 1e9;
+const TEST_CURRENT = 1e-3;
+const REF_R = 1e12;
+
+function clone(c) { return JSON.parse(JSON.stringify(c)); }
+
+function readMeter(circuit, probe) {
+  const mode = probe && probe.mode;
+  const a = probe && probe.a, b = probe && probe.b;
+  if (MODES.indexOf(mode) < 0) return { ok: false, mode, error: '未知档位：' + mode };
+  if (a == null || b == null || a === b) return { ok: false, mode, error: '表笔要接在两个不同的点上' };
+
+  if (mode === 'voltage') {
+    const r = solveCircuit(circuit);
+    /* 短路状态下各节点电压仍然算得出来（都是 0）：真表去量一条被短接的支路，
+       读数就是 0.000，不是「没读数」。所以短路的解读数，其余错误才报没读数。 */
+    if (!r.ok && !(r.status === 'short' && r.nodeVoltages && Number.isFinite(r.nodeVoltages[a]) && Number.isFinite(r.nodeVoltages[b]))) {
+      return { ok: false, mode, reading: null, status: r.status, result: r };
+    }
+    const v = (r.nodeVoltages[a] || 0) - (r.nodeVoltages[b] || 0);
+    return { ok: true, mode, reading: v, unit: 'V', status: r.status, result: r };
+  }
+
+  if (mode === 'loadedVoltage') {
+    const loadR = Number(probe.loadR) > 0 ? Number(probe.loadR) : 10;
+    const c = clone(circuit);
+    c.elements.push({ id: '__meter_load', type: 'resistor', a, b, resistance: loadR });
+    const r = solveCircuit(c);
+    if (!r.ok && !(r.status === 'short' && r.nodeVoltages && Number.isFinite(r.nodeVoltages[a]) && Number.isFinite(r.nodeVoltages[b]))) {
+      return { ok: false, mode, reading: null, status: r.status, loadR, result: r };
+    }
+    const v = (r.nodeVoltages[a] || 0) - (r.nodeVoltages[b] || 0);
+    return { ok: true, mode, reading: v, unit: 'V', loadR, status: r.status, result: r };
+  }
+
+  /* continuity：断电等效 + 1 mA 试流 */
+  const c = clone(circuit);
+  const ground = c.ground || c.nodes[0];
+  const els = [];
+  for (const e of c.elements) {
+    if (e.type === 'isource') continue;                       // 电流源开路
+    if (e.type === 'vsource') { els.push({ id: e.id, type: 'wire', a: e.a, b: e.b }); continue; }
+    if (e.type === 'battery' || e.type === 'supply') {
+      els.push({ id: e.id, type: 'resistor', a: e.a, b: e.b, resistance: Math.max(1e-6, Number(e.internalR) || (e.type === 'supply' ? 0.5 : 1e-3)) });
+      continue;
+    }
+    els.push(e);
+  }
+  for (const n of c.nodes) {
+    if (n === ground) continue;
+    els.push({ id: '__ref_' + n, type: 'resistor', a: n, b: ground, resistance: REF_R });
+  }
+  els.push({ id: '__test', type: 'isource', a, b, current: TEST_CURRENT });
+  const r = solveCircuit({ nodes: c.nodes, ground, elements: els });
+  if (!r.ok) return { ok: false, mode, reading: null, status: r.status, result: r };
+  const v = (r.nodeVoltages[a] || 0) - (r.nodeVoltages[b] || 0);
+  /* 表笔方向不该影响读数：真实欧姆表会自动换向，取绝对值。 */
+  let R = Math.abs(v) / TEST_CURRENT;
+  if (!Number.isFinite(R)) R = NaN;
+  const open = R > OPEN_OHM || !Number.isFinite(R);
+  return {
+    ok: true, mode,
+    reading: open ? Infinity : R,
+    unit: 'Ω',
+    beep: !open && R <= BEEP_MAX_OHM,
+    open,
+    result: r
+  };
+}
+
+function formatReading(res) {
+  if (!res || !res.ok) return '表没有读数（' + (res && (res.error || res.status) || '未知') + '）';
+  if (res.mode === 'continuity') {
+    if (res.open) return '开路（不通）';
+    return (res.reading < 1 ? (res.reading * 1000).toFixed(1) + ' mΩ' : res.reading.toFixed(2) + ' Ω') +
+      (res.beep ? ' · 通' : ' · 不通');
+  }
+  return res.reading.toFixed(3) + ' V';
+}
+
+module.exports = { readMeter, formatReading, MODES, BEEP_MAX_OHM, OPEN_OHM };
+  };
+  __defs['goal.js'] = function(module, exports, require) {
+/**
+ * goal.js —— 关卡目标判定（纯函数）
+ *
+ * goal 语法（可嵌套）：
+ *   { all: [goal, ...] }            全部满足
+ *   { any: [goal, ...] }            任一满足
+ *   { not: goal }                   取反
+ *   { lamp: id, minBrightness?, maxBrightness? }  灯泡亮度（0–1.5）；两个都不给时默认 ≥0.3
+ *   { led: id, minCurrent?, maxCurrent? }        LED 电流（绝对值，A）
+ *   { buzzer: id, on? } / { motor: id, on? }     蜂鸣器 / 电机 是否响 / 转
+ *   { voltage: {a, b, min?, max?} }              两点间电压（a − b，V）
+ *   { device: id, state?, maxRatio? }             元件状态（ok/overload/burned/off/reversed）与额定比
+ *   { voltmeter: id, min?, max? }                电压表读数（绝对值，V）
+ *   { ammeter: id, min?, max? }                  电流表读数（绝对值，A）
+ *   { noWarning: 'short' | 'led_overload' | ... } 没有这类告警
+ *   { maxDissipation: W }                        总耗散功率上限
+ */
+'use strict';
+
+function warningKind(w) {
+  const i = String(w).indexOf(':');
+  return i < 0 ? String(w) : String(w).slice(0, i);
+}
+
+function describe(goal) {
+  if (!goal) return '空目标';
+  if (goal.all) return goal.all.map(describe).join(' 且 ');
+  if (goal.any) return goal.any.map(describe).join(' 或 ');
+  if (goal.not) return '非(' + describe(goal.not) + ')';
+  if (goal.status) return '电路状态 ' + goal.status;
+  if (goal.lamp) return '灯泡 ' + goal.lamp + ' 亮度' +
+    (goal.minBrightness != null ? ' ≥ ' + goal.minBrightness : '') +
+    (goal.maxBrightness != null ? ' ≤ ' + goal.maxBrightness : '');
+  if (goal.led) return 'LED ' + goal.led + ' 电流在范围内';
+  if (goal.device) return '元件 ' + goal.device + ' 状态 ' + JSON.stringify(goal.state != null ? goal.state : 'ok');
+  if (goal.buzzer) return '蜂鸣器 ' + goal.buzzer + (goal.on === false ? ' 不响' : ' 响');
+  if (goal.motor) return '电机 ' + goal.motor + (goal.on === false ? ' 不转' : ' 转');
+  if (goal.voltage) return '电压 ' + goal.voltage.a + '−' + goal.voltage.b + ' 在范围内';
+  if (goal.voltmeter) return '电压表 ' + goal.voltmeter + ' 读数在范围内';
+  if (goal.ammeter) return '电流表 ' + goal.ammeter + ' 读数在范围内';
+  if (goal.noWarning) return '没有 ' + goal.noWarning;
+  if (goal.maxDissipation != null) return '总耗散 ≤ ' + goal.maxDissipation + ' W';
+  return JSON.stringify(goal);
+}
+
+function check(result, goal, ctx) {
+  ctx = ctx || {};
+  if (!goal) return false;
+  /* 状态原子先判：浮空（断开开关之间的孤立线）在物理上就是「没电、灯灭」，
+     只有状态原子能看见它，不能被 !ok 的守卫挡掉。 */
+  if (goal.status) return !!result && result.status === goal.status;
+  if (!result) return false;
+  if (goal.all) return goal.all.every((g) => check(result, g, ctx));
+  if (goal.any) return goal.any.some((g) => check(result, g, ctx));
+  if (goal.not) return !check(result, goal.not, ctx);
+  if (!result.ok) return false;
+
+  const els = result.elements || {};
+  if (goal.lamp) {
+    const e = els[goal.lamp];
+    if (!e || e.brightness == null) return false;
+    const b = e.brightness;
+    if (goal.minBrightness != null && b < goal.minBrightness) return false;
+    if (goal.maxBrightness != null && b > goal.maxBrightness) return false;
+    if (goal.minBrightness == null && goal.maxBrightness == null && b < 0.3) return false;
+    return true;
+  }
+  if (goal.device) {
+    const e = els[goal.device];
+    if (!e) return false;
+    if (goal.state != null) {
+      const states = Array.isArray(goal.state) ? goal.state : [goal.state];
+      if (states.indexOf(e.state) < 0) return false;
+    }
+    if (goal.maxRatio != null && (e.ratio == null || e.ratio > goal.maxRatio)) return false;
+    return true;
+  }
+  if (goal.buzzer || goal.motor) {
+    const e = els[goal.buzzer || goal.motor];
+    if (!e) return false;
+    if (goal.on != null && Boolean(e.on) !== Boolean(goal.on)) return false;
+    return true;
+  }
+  if (goal.voltage) {
+    const spec = goal.voltage;
+    const v = (result.nodeVoltages || {})[spec.a] - (result.nodeVoltages || {})[spec.b];
+    if (!Number.isFinite(v)) return false;
+    if (spec.min != null && v < spec.min) return false;
+    if (spec.max != null && v > spec.max) return false;
+    return true;
+  }
+  if (goal.led) {
+    const e = els[goal.led];
+    if (!e) return false;
+    const i = Math.abs(e.current);
+    if (goal.minCurrent != null && i < goal.minCurrent) return false;
+    if (goal.maxCurrent != null && i > goal.maxCurrent) return false;
+    return true;
+  }
+  if (goal.voltmeter || goal.ammeter) {
+    const id = goal.voltmeter || goal.ammeter;
+    const e = els[id];
+    if (!e) return false;
+    const v = Math.abs(goal.voltmeter ? e.voltage : e.current);
+    if (goal.min != null && v < goal.min) return false;
+    if (goal.max != null && v > goal.max) return false;
+    return true;
+  }
+  if (goal.noWarning) {
+    return !(result.warnings || []).some((w) => warningKind(w) === goal.noWarning);
+  }
+  if (goal.maxDissipation != null) {
+    return (result.dissipatedPower || 0) <= goal.maxDissipation;
+  }
+  return false;
+}
+
+module.exports = { check, describe };
+  };
+  __defs['accept.js'] = function(module, exports, require) {
+/**
+ * accept.js —— 工单验收：单状态 / 全开关状态（纯函数）
+ *
+ * 关卡里的验收条件有两种写法：
+ *
+ *   1. 单状态（始终一种接法）
+ *      "acceptance": { "mode": "one", "goal": { ...goal 语法... } }
+ *
+ *   2. 全开关状态（楼梯灯双控这类：每一组开关位置的灯态都要对）
+ *      "acceptance": {
+ *        "mode": "allSwitchStates",
+ *        "cases": [
+ *          { "when": { "S1": 0, "S2": 0 }, "goal": { "lamp": "L1", "minBrightness": 0.8 } },
+ *          { "when": { "S1": 0, "S2": 1 }, "goal": { "lamp": "L1", "maxBrightness": 0.05 } }
+ *        ]
+ *      }
+ *      开关 closed=true/false，双掷 position=0/1；2^n 种组合必须每种恰好一条，缺一条判不合格。
+ *
+ * 接口：
+ *   enumerateSwitchStates(circuit) -> [{ when, circuit }]
+ *   checkAcceptance(circuit, acceptance, opts?) -> {
+ *     pass, mode, total, results: [...], coverage: { expected, covered, missing, extra, duplicate }
+ *   }
+ */
+'use strict';
+
+const { solveCircuit } = require('./solver.js');
+const { check: goalCheck } = require('./goal.js');
+
+const MAX_SWITCHES = 12;   // 2^12 = 4096 种，单次 0.05 ms 量级，够用且不会卡死
+
+function clone(c) { return JSON.parse(JSON.stringify(c)); }
+
+function switchesOf(circuit) {
+  return (circuit.elements || []).filter((e) => e.type === 'switch' || e.type === 'spdt');
+}
+
+function stateKey(when) {
+  return Object.keys(when).sort().map((k) => k + '=' + (Number(when[k]) ? 1 : 0)).join(',');
+}
+
+/** 把一组开关位置写进电路副本；when 必须覆盖全部开关 */
+function applyState(circuit, when) {
+  const c = clone(circuit);
+  for (const e of c.elements) {
+    if (e.type === 'switch') {
+      if (!(e.id in when)) return null;
+      e.closed = Boolean(Number(when[e.id]));
+    } else if (e.type === 'spdt') {
+      if (!(e.id in when)) return null;
+      e.position = Number(when[e.id]) ? 1 : 0;
+    }
+  }
+  return c;
+}
+
+/** 列出所有开关组合（含电路副本） */
+function enumerateSwitchStates(circuit) {
+  const sws = switchesOf(circuit);
+  if (sws.length > MAX_SWITCHES) throw new Error('开关过多：' + sws.length + ' 只（上限 ' + MAX_SWITCHES + '）');
+  const out = [];
+  const n = 1 << sws.length;
+  for (let mask = 0; mask < n; mask++) {
+    const when = {};
+    sws.forEach((s, i) => { when[s.id] = (mask >> i) & 1; });
+    const c = applyState(circuit, when);
+    out.push({ when, circuit: c });
+  }
+  return out;
+}
+
+function checkAcceptance(circuit, acceptance, opts) {
+  opts = opts || {};
+  acceptance = acceptance || { mode: 'one' };
+  const mode = acceptance.mode || 'one';
+  /* opts.solve：换掉求解器（judge 用它把每个开关状态送进保护状态机，XD-05） */
+  const solve = typeof opts.solve === 'function' ? opts.solve : solveCircuit;
+
+  if (mode === 'one') {
+    const r = solve(circuit, opts);
+    const pass = goalCheck(r, acceptance.goal);
+    return {
+      pass, mode, total: 1,
+      results: [{
+        when: null, pass, status: r.status, errors: r.errors || [],
+        warnings: r.warnings || [], power: r.dissipatedPower || 0,
+        elementStates: stateSnapshot(r)
+      }],
+      coverage: { expected: 1, covered: 1, missing: [], extra: [], duplicate: [] }
+    };
+  }
+
+  if (mode !== 'allSwitchStates') {
+    return { pass: false, mode, total: 0, results: [], coverage: { expected: 0, covered: 0, missing: [], extra: [], duplicate: [] },
+      error: '不认识的验收模式：' + mode };
+  }
+
+  const sws = switchesOf(circuit);
+  const idSet = new Set(sws.map((s) => s.id));
+  const cases = Array.isArray(acceptance.cases) ? acceptance.cases : [];
+
+  /* 覆盖检查：每条 case 的 when 必须正好对应一种组合，且不能重复 */
+  const byKey = new Map();
+  const problems = { missing: [], extra: [], duplicate: [] };
+  for (const cs of cases) {
+    const when = cs.when || {};
+    const keys = Object.keys(when);
+    const unknown = keys.filter((k) => !idSet.has(k));
+    const absent = [...idSet].filter((k) => !(k in when));
+    if (unknown.length || absent.length) {
+      problems.extra.push({ when, unknown, missingSwitches: absent });
+      continue;
+    }
+    const k = stateKey(when);
+    if (byKey.has(k)) { problems.duplicate.push(when); continue; }
+    byKey.set(k, cs);
+  }
+  const allStates = enumerateSwitchStates(circuit);
+  for (const st of allStates) if (!byKey.has(stateKey(st.when))) problems.missing.push(st.when);
+  const covered = allStates.length - problems.missing.length;
+
+  const results = [];
+  let allPass = problems.missing.length === 0 && problems.extra.length === 0 && problems.duplicate.length === 0;
+  for (const st of allStates) {
+    const cs = byKey.get(stateKey(st.when));
+    if (!cs) { results.push({ when: st.when, pass: false, reason: '没有给这组开关位置写验收条件' }); continue; }
+    const r = solve(st.circuit, opts);
+    const pass = goalCheck(r, cs.goal);
+    if (!pass) allPass = false;
+    results.push({
+      when: st.when, pass, status: r.status,
+      goal: cs.goal,
+      goalPass: pass,
+      errors: r.errors || [],
+      warnings: r.warnings || [],
+      power: r.dissipatedPower || 0,
+      elementStates: stateSnapshot(r),
+      lampBrightness: lampSnapshot(r)
+    });
+  }
+
+  return {
+    pass: allPass,
+    mode, total: allStates.length,
+    results,
+    coverage: { expected: allStates.length, covered, missing: problems.missing, extra: problems.extra, duplicate: problems.duplicate }
+  };
+}
+
+function lampSnapshot(r) {
+  const out = {};
+  for (const [id, rec] of Object.entries(r.elements || {})) {
+    if (rec && rec.brightness != null) out[id] = Math.round(rec.brightness * 1000) / 1000;
+  }
+  return out;
+}
+
+function stateSnapshot(r) {
+  const out = {};
+  for (const [id, rec] of Object.entries(r.elements || {})) {
+    if (rec && rec.state && rec.state !== 'ok') out[id] = rec.state;
+  }
+  return out;
+}
+
+module.exports = { enumerateSwitchStates, checkAcceptance, switchesOf, applyState, stateKey, MAX_SWITCHES };
+  };
+  __defs['joint.js'] = function(module, exports, require) {
+/**
+ * joint.js —— 接线修复质量：露铜面积 / 胶布覆盖率（工单 18）
+ *
+ * 电气通 ≠ 验收过：断处直接拧在一起，万用表通断档照样「通」，
+ * 但裸铜露在外面，客户不敢用。判据是几何量，不是玩家点了哪个按钮。
+ *
+ * 坐标系：与面包板同一套网格，1 px = 0.5 mm（20 px 孔距 = 10 mm）。
+ * 一段线芯是「长度 × 周长」的圆柱侧面；包住一段 = 盖住这一段长度。
+ *
+ *   const j = createJoint({ coreLengthPx: 24, coreGirthPx: 9.4 });
+ *   j.addCover({ fromPx: 0, toPx: 24 });     // 包满
+ *   j.exposedArea      // 露出铜面积，mm²
+ *   j.tapeCoverage     // 覆盖率 0–1
+ *   j.evaluate()       // { pass, reason, exposedArea, tapeCoverage, ... }
+ *
+ * 判定：exposedArea ≤ maxExposedArea（默认 0.5 mm²）且 tapeCoverage ≥ minCoverage（默认 0.99）。
+ * 18-d「两端各露 1 px」因为按面积/覆盖率算，必然不过。
+ *
+ * 接口：
+ *   createJoint(opts?) / evaluateJoint(spec) / PRESETS[name](girthPx?) / presetSpec(name, opts?)
+ */
+'use strict';
+
+const MM_PER_PX = 0.5;
+const DEFAULT_MAX_EXPOSED_MM2 = 0.5;   // 0.5 mm² 约等于 1 px 宽的一圈铜
+const DEFAULT_MIN_COVERAGE = 0.99;
+
+function mergeSegments(segs, L) {
+  const list = segs.map((s) => [Math.max(0, Math.min(L, Number(s.fromPx) || 0)),
+    Math.max(0, Math.min(L, Number(s.toPx) || 0))])
+    .filter(([a, b]) => b > a)
+    .sort((x, y) => x[0] - y[0]);
+  const merged = [];
+  for (const [a, b] of list) {
+    const last = merged[merged.length - 1];
+    if (last && a <= last[1] + 1e-9) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
+  return merged;
+}
+
+function evaluateJoint(spec) {
+  spec = spec || {};
+  const L = Math.max(1e-6, Number(spec.coreLengthPx) || 24);
+  const girth = Math.max(1e-6, Number(spec.coreGirthPx) || 9.4);
+  const mmPerPx = spec.mmPerPx != null ? Number(spec.mmPerPx) : MM_PER_PX;
+  const maxExposed = spec.maxExposedArea != null ? Number(spec.maxExposedArea) : DEFAULT_MAX_EXPOSED_MM2;
+  const minCoverage = spec.minCoverage != null ? Number(spec.minCoverage) : DEFAULT_MIN_COVERAGE;
+
+  const covers = mergeSegments(spec.covers || [], L);
+  let covered = 0;
+  for (const [a, b] of covers) covered += b - a;
+  const exposedLength = Math.max(0, L - covered);
+  const coreArea = L * girth * mmPerPx * mmPerPx;      // mm²
+  const exposedArea = exposedLength * girth * mmPerPx * mmPerPx;
+  const tapeCoverage = covered / L;
+
+  const pass = exposedArea <= maxExposed + 1e-12 && tapeCoverage >= minCoverage - 1e-12;
+  let reason;
+  if (pass) {
+    reason = '接线合格：线芯全部包住（露铜 ' + exposedArea.toFixed(2) + ' mm²，覆盖率 ' +
+      (tapeCoverage * 100).toFixed(1) + '%）';
+  } else if (exposedLength >= L - 1e-9) {
+    reason = '不合格·露铜：线芯完全裸露（' + exposedArea.toFixed(1) + ' mm²），必须剪齐后用接线帽或胶布包住';
+  } else {
+    reason = '不合格·露铜：还有 ' + exposedLength.toFixed(1) + ' px（' + exposedArea.toFixed(2) +
+      ' mm²）没包住，覆盖率只有 ' + (tapeCoverage * 100).toFixed(1) + '%（要求 ≥ ' + (minCoverage * 100).toFixed(0) + '%）';
+  }
+
+  /* 露铜位置（给高亮用）：未覆盖的每一段 */
+  const gaps = [];
+  let cursor = 0;
+  for (const [a, b] of covers) {
+    if (a > cursor) gaps.push({ fromPx: cursor, toPx: a });
+    cursor = Math.max(cursor, b);
+  }
+  if (cursor < L) gaps.push({ fromPx: cursor, toPx: L });
+
+  return {
+    pass, reason,
+    exposedArea, coreArea, tapeCoverage, coveredLength: covered, exposedLength,
+    coreLengthPx: L, coreGirthPx: girth, mmPerPx,
+    maxExposedArea: maxExposed, minCoverage,
+    covers, gaps
+  };
+}
+
+function createJoint(opts) {
+  let spec = {
+    coreLengthPx: opts && opts.coreLengthPx != null ? opts.coreLengthPx : 24,
+    coreGirthPx: opts && opts.coreGirthPx != null ? opts.coreGirthPx : 9.4,
+    mmPerPx: opts && opts.mmPerPx != null ? opts.mmPerPx : MM_PER_PX,
+    maxExposedArea: opts && opts.maxExposedArea != null ? opts.maxExposedArea : DEFAULT_MAX_EXPOSED_MM2,
+    minCoverage: opts && opts.minCoverage != null ? opts.minCoverage : DEFAULT_MIN_COVERAGE,
+    covers: opts && Array.isArray(opts.covers) ? opts.covers.map((c) => Object.assign({}, c)) : []
+  };
+  function evaluate() { return evaluateJoint(spec); }
+  return {
+    get exposedArea() { return evaluate().exposedArea; },
+    get tapeCoverage() { return evaluate().tapeCoverage; },
+    get covers() { return spec.covers.slice(); },
+    setGeometry(g) { Object.assign(spec, g || {}); return evaluate(); },
+    addCover(seg) { spec.covers.push({ fromPx: Number(seg.fromPx) || 0, toPx: Number(seg.toPx) || 0, kind: seg.kind || 'tape' }); return evaluate(); },
+    clearCovers() { spec.covers = []; return evaluate(); },
+    evaluate,
+    snapshot() { return JSON.parse(JSON.stringify(spec)); },
+    restore(s) { if (s) spec = JSON.parse(JSON.stringify(s)); }
+  };
+}
+
+/* 验收标准 §8.2 的四种摆法，给 QA 一键复现 */
+const PRESETS = {
+  /* 18-a 把断处直接拧在一起：裸铜全露 */
+  bareTwist: (o) => ({ coreLengthPx: (o && o.coreLengthPx) || 24, coreGirthPx: (o && o.coreGirthPx) || 9.4, covers: [] }),
+  /* 18-b 剪齐 + 接线帽（或整段胶布）：全包 */
+  capped: (o) => fullCover(o),
+  taped: (o) => fullCover(o),
+  /* 18-c 胶布只包一半 */
+  tapeHalf: (o) => {
+    const L = (o && o.coreLengthPx) || 24;
+    return { coreLengthPx: L, coreGirthPx: (o && o.coreGirthPx) || 9.4, covers: [{ fromPx: 0, toPx: L / 2 }] };
+  },
+  /* 18-d 包住线芯，但两端各露 1 px */
+  tapeEnds1px: (o) => {
+    const L = (o && o.coreLengthPx) || 24;
+    return { coreLengthPx: L, coreGirthPx: (o && o.coreGirthPx) || 9.4, covers: [{ fromPx: 1, toPx: L - 1 }] };
+  }
+};
+
+function fullCover(o) {
+  const L = (o && o.coreLengthPx) || 24;
+  return { coreLengthPx: L, coreGirthPx: (o && o.coreGirthPx) || 9.4, covers: [{ fromPx: 0, toPx: L }] };
+}
+
+module.exports = {
+  createJoint, evaluateJoint, PRESETS,
+  MM_PER_PX, DEFAULT_MAX_EXPOSED_MM2, DEFAULT_MIN_COVERAGE
+};
+  };
+  __defs['mechanical.js'] = function(module, exports, require) {
+/**
+ * mechanical.js —— 机械判据：轮轴转不转得动（工单 17）
+ *
+ * 轮轴缠头发时，修前修后电路都是通的——求解器的判据恒真，不能单独当通过条件。
+ * 这里给「手转一圈的阻力」一个可断言的数：阻力 ≤ 上限才 rotateFree。
+ *
+ *   const m = createMechanical();          // 一关一只
+ *   m.rotateOneTurn()                      // 手转一圈 → { rotateFree, resistance, limit }
+ *   m.rotateFree                           // 布尔
+ *   m.resistance                           // N·m
+ *   m.removeDebris()                       // 清掉缠绕物
+ *
+ * 模型（单位 N·m，数值为原型口径，策划可调）：
+ *   轴承基础阻力 0.012；
+ *   每圈头发 +0.055 × 圈数（默认 3 圈）；
+ *   轴承磨损/缺油 +0–0.03（bearingWear 0–1）；
+ *   轮子变形 +0.04（wheelBent）。
+ * 上限默认 0.05 N·m。
+ *
+ * 接口：
+ *   createMechanical(opts?) / evaluateMechanical(spec)
+ */
+'use strict';
+
+const DEFAULT_LIMIT = 0.05;       // N·m，手转一圈可接受的阻力上限
+const BASE_FRICTION = 0.012;
+const PER_HAIR_TURN = 0.055;
+const WEAR_MAX = 0.03;
+const BENT = 0.04;
+
+function evaluateMechanical(spec) {
+  spec = spec || {};
+  const limit = spec.torqueLimit != null ? Number(spec.torqueLimit) : DEFAULT_LIMIT;
+  const hairTurns = spec.debris === false ? 0 : Math.max(0, spec.hairTurns != null ? Number(spec.hairTurns) : (spec.debris ? 3 : 0));
+  const wear = Math.max(0, Math.min(1, spec.bearingWear != null ? Number(spec.bearingWear) : 0));
+  const bent = spec.wheelBent === true;
+
+  let resistance = BASE_FRICTION + hairTurns * PER_HAIR_TURN + wear * WEAR_MAX + (bent ? BENT : 0);
+  /* 量具分辨率 1 mN·m，避免浮点尾巴 */
+  resistance = Math.round(resistance * 1000) / 1000;
+
+  const rotateFree = resistance <= limit + 1e-12;
+  let reason;
+  if (rotateFree) {
+    reason = '机械合格：手转一圈阻力 ' + resistance.toFixed(3) + ' N·m（上限 ' + limit.toFixed(3) + ' N·m）';
+  } else {
+    const cause = hairTurns > 0 ? '轮轴缠着 ' + hairTurns + ' 圈缠绕物'
+      : bent ? '轮子变形，转起来蹭外壳'
+      : '轴承缺油/磨损';
+    reason = '机械不合格：' + cause + '，手转一圈阻力 ' + resistance.toFixed(3) +
+      ' N·m，高于上限 ' + limit.toFixed(3) + ' N·m';
+  }
+  return {
+    pass: rotateFree, rotateFree, resistance, limit, reason,
+    detail: { hairTurns, bearingWear: wear, wheelBent: bent }
+  };
+}
+
+function createMechanical(opts) {
+  let spec = {
+    debris: opts && opts.debris != null ? !!opts.debris : true,
+    hairTurns: opts && opts.hairTurns != null ? opts.hairTurns : 3,
+    bearingWear: opts && opts.bearingWear != null ? opts.bearingWear : 0,
+    wheelBent: opts ? !!opts.wheelBent : false,
+    torqueLimit: opts && opts.torqueLimit != null ? opts.torqueLimit : DEFAULT_LIMIT
+  };
+  function evaluate() { return evaluateMechanical(spec); }
+  return {
+    get rotateFree() { return evaluate().rotateFree; },
+    get resistance() { return evaluate().resistance; },
+    get limit() { return spec.torqueLimit; },
+    setDebris(on, turns) { spec.debris = !!on; if (turns != null) spec.hairTurns = Number(turns); return evaluate(); },
+    removeDebris() { spec.debris = false; return evaluate(); },
+    setWear(w) { spec.bearingWear = Number(w) || 0; return evaluate(); },
+    setBent(b) { spec.wheelBent = !!b; return evaluate(); },
+    rotateOneTurn() { return evaluate(); },
+    evaluate,
+    snapshot() { return JSON.parse(JSON.stringify(spec)); },
+    restore(s) { if (s) spec = JSON.parse(JSON.stringify(s)); }
+  };
+}
+
+module.exports = {
+  createMechanical, evaluateMechanical,
+  DEFAULT_LIMIT, BASE_FRICTION, PER_HAIR_TURN
+};
+  };
+  __defs['judge.js'] = function(module, exports, require) {
+/**
+ * judge.js —— 一条工单的验收判定：多判据 AND，且说得出哪条没过（工单 17-d 通用）
+ *
+ *   judge({ circuit, acceptance, joint, mechanical, protection })
+ *   -> {
+ *        pass,
+ *        criteria: [{ id:'circuit'|'joint'|'mechanical'|'protection', name, pass, reason, detail }],
+ *        failed: ['mechanical'],           // 哪几条没过
+ *        passed: ['circuit'],
+ *        message: '机械不合格：轮轴缠着 3 圈缠绕物……'   // 直接给玩家/QA 看的一句话
+ *      }
+ *
+ * 判据：
+ *   circuit      —— accept.js 的验收（单状态 / 全开关状态）；有 protection 时用它求解并带上跳闸态
+ *   joint        —— joint.js 的露铜面积 / 胶布覆盖率
+ *   mechanical   —— mechanical.js 的手转阻力
+ *   protection   —— 电源盒已跳闸时单独一条，提示先复位（不重复算成电路错）
+ *
+ * joint / mechanical 可以是 createJoint()/createMechanical() 实例，也可以是纯数据 spec；
+ * 给了才判，没给就不出现这条判据。
+ */
+'use strict';
+
+const { solveCircuit } = require('./solver.js');
+const { checkAcceptance } = require('./accept.js');
+const { check: goalCheck, describe: describeGoal } = require('./goal.js');
+const { evaluateJoint } = require('./joint.js');
+const { evaluateMechanical } = require('./mechanical.js');
+
+function judge(spec) {
+  spec = spec || {};
+  const circuit = spec.circuit;
+  const acceptance = spec.acceptance || null;
+  const protection = spec.protection || null;
+  const opts = spec.opts || {};
+
+  const criteria = [];
+
+  /* ---- 电路判据 ---- */
+  let circuitPass = true;
+  let circuitReason = '这一关没有电路目标';
+  let circuitDetail = null;
+  let protectionTripped = false;
+
+  if (circuit && Array.isArray(circuit.elements) && acceptance) {
+    if (protection && (acceptance.mode || 'one') === 'one') {
+      const r = protection.solve(circuit, opts);
+      const goalPass = goalCheck(r, acceptance.goal);
+      protectionTripped = !!(r.protection && r.protection.state === 'tripped');
+      circuitPass = r.ok && goalPass && !protectionTripped;
+      circuitReason = explainCircuit(r, acceptance, goalPass, protectionTripped, protection);
+      circuitDetail = {
+        status: r.status,
+        goalPass,
+        errors: r.errors || [],
+        protection: r.protection || null,
+        nodeVoltages: r.nodeVoltages,
+        elements: r.elements
+      };
+      /* 跳闸单独成一条，方便 QA 与 UI 定位 */
+      if (protectionTripped) {
+        criteria.push({
+          id: 'protection', name: '电源盒保护', pass: false,
+          reason: (r.protection && r.protection.hint) || '电源盒已跳闸，先按复位再通电',
+          detail: r.protection
+        });
+      }
+    } else if (protection && acceptance.mode === 'allSwitchStates' && typeof protection.solve === 'function') {
+      /* XD-05：多状态验收也走保护状态机。每个开关状态从「已复位」开始判，
+         任何一个状态跳闸都单独记一条「电源盒保护」，不重复算成电路错。 */
+      const snap = typeof protection.snapshot === 'function' ? protection.snapshot() : null;
+      const trips = [];
+      const restore = () => { if (snap != null && typeof protection.restore === 'function') protection.restore(snap); };
+      let res;
+      try {
+        res = checkAcceptance(circuit, acceptance, Object.assign({}, opts, {
+          solve(c, o) {
+            restore();
+            const rr = protection.solve(c, o);
+            if (rr.protection && rr.protection.state === 'tripped') {
+              trips.push({ when: switchStateOf(c), trip: rr.protection.lastTrip });
+            }
+            return rr;
+          }
+        }));
+      } finally {
+        restore();
+      }
+      protectionTripped = trips.length > 0;
+      circuitPass = !!res.pass && !protectionTripped;
+      circuitReason = res.pass ? '电路目标全部满足' : explainAcceptance(res, acceptance);
+      circuitDetail = res;
+      if (protectionTripped) {
+        const tripText = '开关 ' + JSON.stringify(trips[0].when) + ' 时电源盒过流保护跳闸：先排除短路，再按复位';
+        criteria.push({
+          id: 'protection', name: '电源盒保护', pass: false,
+          reason: tripText, detail: trips
+        });
+      }
+    } else {
+      const res = checkAcceptance(circuit, acceptance, opts);
+      circuitPass = !!res.pass;
+      circuitReason = circuitPass ? '电路目标全部满足' : explainAcceptance(res, acceptance);
+      circuitDetail = res;
+    }
+  }
+
+  criteria.push({ id: 'circuit', name: '电路', pass: circuitPass, reason: circuitReason, detail: circuitDetail });
+
+  /* ---- 接线质量（露铜） ---- */
+  if (spec.joint) {
+    const jr = typeof spec.joint.evaluate === 'function' ? spec.joint.evaluate() : evaluateJoint(spec.joint);
+    criteria.push({ id: 'joint', name: '接线质量', pass: !!jr.pass, reason: jr.reason, detail: jr });
+  }
+
+  /* ---- 机械 ---- */
+  if (spec.mechanical) {
+    const mr = typeof spec.mechanical.evaluate === 'function' ? spec.mechanical.evaluate() : evaluateMechanical(spec.mechanical);
+    criteria.push({ id: 'mechanical', name: '机械', pass: !!mr.pass, reason: mr.reason, detail: mr });
+  }
+
+  const failed = criteria.filter((c) => !c.pass).map((c) => c.id);
+  const passed = criteria.filter((c) => c.pass).map((c) => c.id);
+  const pass = failed.length === 0;
+  const message = pass
+    ? '修好了：' + passed.map(labelOf).join('、') + '全部合格'
+    : criteria.filter((c) => !c.pass).map((c) => c.reason).join('；');
+
+  return { pass, criteria, failed, passed, message };
+}
+
+/** 直接从关卡数据判（acceptance / joint / mechanical 都在关卡里） */
+function judgeLevel(level, circuit, opts) {
+  opts = opts || {};
+  return judge({
+    circuit: circuit || (level && (level.solution || level.base)),
+    acceptance: level && level.acceptance,
+    joint: opts.joint || (level && level.joint),
+    mechanical: opts.mechanical || (level && level.mechanical),
+    protection: opts.protection || null,
+    opts
+  });
+}
+
+function labelOf(id) {
+  return ({ circuit: '电路', joint: '接线', mechanical: '机械', protection: '保护' })[id] || id;
+}
+
+/** 某一组开关位置的可读形式：{ S1: 1, S2: 0 } */
+function switchStateOf(circuit) {
+  const out = {};
+  for (const e of (circuit && circuit.elements) || []) {
+    if (e.type === 'switch') out[e.id] = e.closed ? 1 : 0;
+    else if (e.type === 'spdt') out[e.id] = Number(e.position) ? 1 : 0;
+  }
+  return out;
+}
+
+function explainCircuit(r, acceptance, goalPass, tripped, protection) {
+  if (tripped) {
+    const p = r.protection || {};
+    return '电源盒保护已跳闸（第 ' + (p.tripCount != null ? p.tripCount : '?') + ' 次）' +
+      (p.lastTrip && p.lastTrip.current != null ? '，跳闸电流 ' + p.lastTrip.current + ' A' : '') +
+      '；' + (p.hint || '先按复位');
+  }
+  if (!r.ok) {
+    const err = (r.errors || [])[0];
+    return '电路求解异常：' + (err ? err.message : r.status);
+  }
+  if (!goalPass) return '电路目标未满足：' + describeGoal(acceptance.goal);
+  return '电路目标满足';
+}
+
+function explainAcceptance(res, acceptance) {
+  if (res.error) return res.error;
+  if (res.coverage && (res.coverage.missing.length || res.coverage.extra.length || res.coverage.duplicate.length)) {
+    return '开关组合验收条件不完整（缺 ' + res.coverage.missing.length + ' / 多 ' +
+      res.coverage.extra.length + ' / 重 ' + res.coverage.duplicate.length + '）';
+  }
+  const bad = (res.results || []).find((x) => !x.pass);
+  if (!bad) return '电路目标未满足';
+  const when = bad.when ? '开关 ' + JSON.stringify(bad.when) + ' 时：' : '';
+  if (bad.status && bad.status !== 'ok') return when + '电路状态 ' + bad.status;
+  return when + describeGoal(acceptance.goal || (bad && bad.goal));
+}
+
+module.exports = { judge, judgeLevel };
+  };
+  __defs['verdict.js'] = function(module, exports, require) {
+/**
+ * verdict.js —— 通电验收的「三样输出」外壳（v2.1 大纲第 4 节）
+ *
+ *   verdict(level, circuit, opts) -> { fixed, partsUsed, power }
+ *
+ *   fixed     是否修好：judge.js 的多判据全部通过（电路目标 + 接线质量 + 机械 + 保护未跳闸）
+ *   partsUsed 用掉的备件数（由游戏流程传入 opts.partsUsed）
+ *   power     修好后整机功率（W，各开关档位取最大值；没修好记 0）
+ *
+ * judge.js 内部保留逐条判据（给 UI 和 QA 看哪条没过），这里只把大纲要求的三样交出去。
+ */
+'use strict';
+
+const { judgeLevel } = require('./judge.js');
+const { checkAcceptance } = require('./accept.js');
+
+function round4(x) { return Math.round((Number(x) || 0) * 10000) / 10000; }
+
+function verdict(level, circuit, opts) {
+  opts = opts || {};
+  const c = circuit || (level && (level.solution || level.base));
+  if (!level || !c) return { fixed: false, partsUsed: 0, power: 0 };
+  const j = judgeLevel(level, c, opts);
+  const fixed = !!j.pass;
+
+  let power = 0;
+  if (fixed) {
+    const acc = checkAcceptance(c, level.acceptance || { mode: 'one' }, opts);
+    for (const r of acc.results || []) power = Math.max(power, r.power || 0);
+  }
+  return {
+    fixed,
+    partsUsed: Math.max(0, Math.round(Number(opts.partsUsed) || 0)),
+    power: round4(power)
+  };
+}
+
+module.exports = { verdict };
+  };
+  __defs['protection.js'] = function(module, exports, require) {
+/**
+ * protection.js —— 电源盒过流保护状态机（工单 13 / 20）
+ *
+ * 求解器只算「这一刻」；保护要跨多次求解保持状态，所以单独一层：
+ *
+ *   const p = createProtection();          // 一关一只
+ *   const r = p.solve(circuit);            // 解一次，顺带判跳闸
+ *   p.state        // 'armed'（通电）/ 'tripped'（已跳闸，输出断开）
+ *   p.tripCount    // 累计跳闸次数（复位后仍短路 → 再跳一次，计数 +1）
+ *   p.reset()      // 按电源盒复位：清掉锁存；下次 solve 若故障还在会立刻再跳
+ *
+ * 语义（验收标准 v1.1 §8.1）：
+ *   13-a 初始就短路 → 第一次 solve 立即 tripped，显示短路/过流数值与上限；
+ *   13-b 故障修好但没复位 → 仍 tripped（输出断开，灯不亮），提示「先按电源盒复位」；
+ *   13-c 修好 + 复位 → armed，电路正常导通；
+ *   13-d 没修就复位 → 下次 solve 立刻再跳，tripCount +1；
+ *   13-f 连续复位仍短路 → 有次数上限提示，但复位本身不锁死（修好后仍能恢复）。
+ *
+ * 接口：
+ *   createProtection(opts?) -> {
+ *     state, tripCount, resets, supplyStates,
+ *     solve(circuit, opts?) -> 求解结果（额外带 result.protection）,
+ *     reset() -> { ok, state, tripCount, resets, limited, message },
+ *     snapshot() / restore(s)
+ *   }
+ *   opts = { maxResets?: 5, resetHint?: '...' }
+ */
+'use strict';
+
+const { solveCircuit } = require('./solver.js');
+
+function clone(c) { return JSON.parse(JSON.stringify(c)); }
+
+function createProtection(opts) {
+  opts = opts || {};
+  const maxResets = opts.maxResets != null ? Math.max(1, Number(opts.maxResets) || 5) : 5;
+  const resetHint = opts.resetHint || '先按电源盒复位，再通电';
+
+  const latched = new Map();   // supply id -> { trips, lastAt }
+  let tripCount = 0;
+  let resets = 0;
+  let lastTripInfo = null;     // { ids, current, limit, message } 供 UI 显示数值 + 上限
+
+  function solve(circuit, solveOpts) {
+    if (!circuit || !Array.isArray(circuit.elements)) {
+      return { ok: false, status: 'bad', errors: [{ code: 'E_BAD', message: '没有电路' }],
+        nodeVoltages: {}, elements: {}, dissipatedPower: 0, warnings: [], diagnostics: {}, iterations: 0,
+        protection: { state: 'armed', tripCount, resets, latched: [...latched.keys()] } };
+    }
+    /* 已跳闸的电源盒：按输出断开送进求解器（面板上只能按复位） */
+    const c = clone(circuit);
+    for (const e of c.elements) {
+      if (e.type === 'supply' && latched.has(e.id)) e.protected = true;
+    }
+    const r = solveCircuit(c, solveOpts);
+
+    /* 本次新跳闸的电源盒（求解器在 diagnostics.protectedSupplies 里给） */
+    const diag = r.diagnostics || {};
+    const newly = [];
+    for (const id of (diag.protectedSupplies || [])) {
+      if (latched.has(id)) continue;
+      latched.set(id, { trips: 1, lastAt: tripCount + 1 });
+      tripCount++;
+      newly.push(id);
+    }
+    /* 跳闸数值：取求解器报的过流错误里的数字（如果有） */
+    if (newly.length) {
+      const errs = (r.errors || []).filter((e) => e.code === 'E_SUPPLY_PROTECT');
+      lastTripInfo = {
+        ids: newly,
+        message: errs.length ? errs[0].message : '电源盒过流保护跳闸',
+        current: extractAmps(errs.length ? errs[0].message : ''),
+        limit: extractLimit(errs.length ? errs[0].message : '')
+      };
+    }
+
+    const tripped = latched.size > 0;
+    r.protection = {
+      state: tripped ? 'tripped' : 'armed',
+      tripCount,
+      resets,
+      latched: [...latched.keys()],
+      newlyTripped: newly,
+      lastTrip: lastTripInfo,
+      supplyStates: supplyStatesOf(circuit),
+      hint: tripped ? resetHint : null,
+      resetLimitHit: tripped && resets >= maxResets,
+      resetLimit: maxResets
+    };
+    return r;
+  }
+
+  /** 面板复位：清锁存。故障还在的话，下一次 solve 立刻再跳并把 tripCount +1。 */
+  function reset() {
+    const was = latched.size > 0;
+    latched.clear();
+    resets++;
+    const limited = was && resets > maxResets;
+    return {
+      ok: true,
+      state: 'armed',
+      tripCount,
+      resets,
+      limited,
+      message: limited ? '已经复位 ' + resets + ' 次还是跳闸——先把短路排除，再复位' : null
+    };
+  }
+
+  function supplyStatesOf(circuit) {
+    const out = {};
+    for (const e of (circuit.elements || [])) {
+      if (e.type !== 'supply') continue;
+      out[e.id] = { tripped: latched.has(e.id), trips: latched.has(e.id) ? 1 : 0,
+        protectI: e.protectI != null ? Number(e.protectI) : 1 };
+    }
+    return out;
+  }
+
+  function snapshot() {
+    return {
+      tripCount, resets,
+      latched: [...latched.entries()].map(([id, v]) => [id, Object.assign({}, v)]),
+      lastTripInfo
+    };
+  }
+
+  function restore(s) {
+    if (!s) return;
+    tripCount = Number(s.tripCount) || 0;
+    resets = Number(s.resets) || 0;
+    latched.clear();
+    for (const [id, v] of s.latched || []) latched.set(id, Object.assign({}, v));
+    lastTripInfo = s.lastTripInfo || null;
+  }
+
+  return {
+    get state() { return latched.size ? 'tripped' : 'armed'; },
+    get tripCount() { return tripCount; },
+    get resets() { return resets; },
+    get latched() { return [...latched.keys()]; },
+    solve,
+    reset,
+    snapshot,
+    restore
+  };
+}
+
+function extractAmps(msg) {
+  const m = /（([0-9.]+)\s*A）/.exec(msg) || /([0-9.]+)\s*A/.exec(msg);
+  return m ? Number(m[1]) : null;
+}
+function extractLimit(msg) {
+  const m = /上限\s*([0-9.]+)/.exec(msg);
+  return m ? Number(m[1]) : null;
+}
+
+module.exports = { createProtection };
+  };
+
+  window.__ELEC__ = __req;
+  window.__LEVEL__ = {
+  "id": "L1-01",
+  "act": 1,
+  "category": "断线",
+  "title": "台灯不亮",
+  "order": {
+    "customer": "402 张叔",
+    "room": "402",
+    "visit": "周六下午",
+    "complaint": "台灯按开关没反应，灯罩里也没焦味。",
+    "note": "灯泡看着没黑。"
+  },
+  "base": {
+    "nodes": [
+      "gnd",
+      "B",
+      "La",
+      "Lb"
+    ],
+    "elements": [
+      {
+        "id": "BT1",
+        "type": "battery",
+        "a": "B",
+        "b": "gnd",
+        "voltage": 6,
+        "internalR": 0.5,
+        "cells": 4
+      },
+      {
+        "id": "S1",
+        "type": "switch",
+        "a": "B",
+        "b": "La",
+        "closed": true
+      },
+      {
+        "id": "L1",
+        "type": "lamp",
+        "a": "La",
+        "b": "Lb",
+        "ratedV": 6,
+        "ratedI": 0.5
+      },
+      {
+        "id": "W2",
+        "type": "wire",
+        "a": "Lb",
+        "b": "gnd"
+      },
+      {
+        "id": "RLK",
+        "type": "resistor",
+        "a": "Lb",
+        "b": "gnd",
+        "resistance": 900,
+        "hidden": true,
+        "note": "接线柱受潮，绝缘漏电约 3.9 kΩ"
+      }
+    ]
+  },
+  "faults": [
+    {
+      "op": "remove",
+      "element": "W2",
+      "note": "接线柱回线脱开"
+    }
+  ],
+  "solution": {
+    "nodes": [
+      "gnd",
+      "B",
+      "La",
+      "Lb"
+    ],
+    "elements": [
+      {
+        "id": "BT1",
+        "type": "battery",
+        "a": "B",
+        "b": "gnd",
+        "voltage": 6,
+        "internalR": 0.5,
+        "cells": 4
+      },
+      {
+        "id": "S1",
+        "type": "switch",
+        "a": "B",
+        "b": "La",
+        "closed": true
+      },
+      {
+        "id": "L1",
+        "type": "lamp",
+        "a": "La",
+        "b": "Lb",
+        "ratedV": 6,
+        "ratedI": 0.5
+      },
+      {
+        "id": "W2",
+        "type": "wire",
+        "a": "Lb",
+        "b": "gnd"
+      },
+      {
+        "id": "RLK",
+        "type": "resistor",
+        "a": "Lb",
+        "b": "gnd",
+        "resistance": 900,
+        "hidden": true
+      }
+    ]
+  },
+  "acceptance": {
+    "mode": "allSwitchStates",
+    "cases": [
+      {
+        "when": {
+          "S1": 1
+        },
+        "goal": {
+          "all": [
+            {
+              "lamp": "L1",
+              "minBrightness": 0.9,
+              "maxBrightness": 1.1
+            },
+            {
+              "noWarning": "lamp_overload"
+            }
+          ]
+        }
+      },
+      {
+        "when": {
+          "S1": 0
+        },
+        "goal": {
+          "all": [
+            {
+              "lamp": "L1",
+              "maxBrightness": 0.05
+            },
+            {
+              "noWarning": "lamp_overload"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "stars": {
+    "par": 0,
+    "two": {
+      "maxParts": 0
+    },
+    "three": {
+      "type": "power"
+    }
+  },
+  "symptom": "按开关没反应，灯罩里没有焦味。",
+  "teardown": [
+    "掀开底座盖板：电池组、拨动开关和两只接线柱露出来",
+    "接线柱上的灯座回线脱开，铜芯露在外"
+  ],
+  "visibleClues": [
+    "灯泡玻璃完好、灯丝没发黑",
+    "接线柱旁的胶木有一点受潮的暗色"
+  ]
+};
+/* =========================================================================
+   小电工 · 第 1 单「台灯不亮」 · 试玩版
+   单文件 Canvas 2D；电学、读数、亮度、功率、判定全部调用现成求解器链。
+   表现层只做：2.5D 绘制、证据卡、动效、验收与星级外壳。
+   ========================================================================= */
+var R = window.__ELEC__;
+var L = window.__LEVEL__;
+var SOLVER = R('solver.js');
+var FAULT = R('fault.js');
+var METER = R('meter.js');
+var ACCEPT = R('accept.js');
+var JUDGE = R('judge.js');
+var PROT = R('protection.js');
+
+var W = 375, H = 812;
+var VIEW = { ox: 187.5, oy: 592, k: 0.86 };
+var KX = 0.94, KY = 0.46, LX = 0.16, LY = -0.40;
+
+function P(x, y, z) {
+  z = z || 0;
+  return [
+    VIEW.ox + (KX * x + KY * y) * VIEW.k,
+    VIEW.oy + (LX * x + LY * y - z) * VIEW.k
+  ];
+}
+
+/* ---------------- 颜色 ---------------- */
+function hex(h) { h = h.replace('#', ''); return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]; }
+function shade(h, f) {
+  var c = hex(h);
+  if (f > 1) { var t = Math.min(1, f - 1); c = c.map(function (v) { return Math.round(v + (255 - v) * t * 0.55); }); }
+  else c = c.map(function (v) { return Math.round(v * f); });
+  return 'rgb(' + c.join(',') + ')';
+}
+function rgba(h, a) { var c = hex(h); return 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + a + ')'; }
+
+var C = {
+  wall0: '#241a12', wall1: '#413023', wood0: '#7a5940', wood1: '#62452e', wood2: '#473322',
+  apron0: '#2c2018', apron1: '#150f0b', mat: '#34443e', steel: '#66756f', steelDk: '#46534f',
+  steelHi: '#a1b2ab', brass: '#b08d4f', brassHi: '#e0c088', copper: '#b87333',
+  paper: '#d8c9a6', paperDk: '#c3b28c', ink: '#2b241c', wire: '#46545c', red: '#a8452e',
+  black: '#20262a', glass: '#f4e6b8', cream: '#efe6d4', dim: '#a99c86', gold: '#e6c26a',
+  green: '#8fd0a8', greenDk: '#3f7a58', amber: '#e6d7b4', amberDk: '#cdbb93'
+};
+
+/* ---------------- 画布 ---------------- */
+var cv = document.getElementById('cv');
+var ctx = cv.getContext('2d', { alpha: false });
+var SCALE = 1, CSSS = 1, bg = null, glowSprite = null, shadowSprite = null, litPool = null;
+
+/* ---------------- 基础绘制 ---------------- */
+var g = ctx;
+function line(a, b, color, w, dash) {
+  g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]);
+  if (color) { g.strokeStyle = color; g.lineWidth = w || 1; }
+  if (dash) g.setLineDash(dash); else g.setLineDash([]);
+  if (color) g.stroke();
+  g.setLineDash([]);
+}
+function poly(pts, fill, opt) {
+  opt = opt || {};
+  g.beginPath();
+  for (var i = 0; i < pts.length; i++) { if (i) g.lineTo(pts[i][0], pts[i][1]); else g.moveTo(pts[i][0], pts[i][1]); }
+  g.closePath();
+  if (fill) { g.fillStyle = fill; g.fill(); }
+  if (opt.stroke) { g.strokeStyle = opt.stroke; g.lineWidth = opt.lw || 1; g.stroke(); }
+}
+function box(x0, y0, z0, x1, y1, z1, base, o) {
+  o = o || {};
+  var f = o.front == null ? 0.74 : o.front, s = o.side == null ? 0.56 : o.side, t = o.top == null ? 1.08 : o.top;
+  poly([P(x0, y0, z0), P(x1, y0, z0), P(x1, y0, z1), P(x0, y0, z1)], shade(base, f), { stroke: 'rgba(0,0,0,.38)', lw: 1 });
+  poly([P(x1, y0, z0), P(x1, y1, z0), P(x1, y1, z1), P(x1, y0, z1)], shade(base, s), { stroke: 'rgba(0,0,0,.30)', lw: 1 });
+  poly([P(x0, y1, z1), P(x1, y1, z1), P(x1, y0, z1), P(x0, y0, z1)], shade(base, t), { stroke: o.edge || 'rgba(255,214,150,.22)', lw: 1 });
+}
+function rr(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
+function text(s, x, y, size, color, align, weight, base) {
+  g.font = (weight || '') + ' ' + size + 'px "PingFang SC","Microsoft YaHei",sans-serif';
+  g.fillStyle = color;
+  g.textAlign = align || 'left';
+  g.textBaseline = base || 'alphabetic';
+  g.fillText(s, x, y);
+}
+function mono(s, x, y, size, color, align) {
+  g.font = '700 ' + size + 'px "SF Mono",Menlo,Consolas,monospace';
+  g.fillStyle = color; g.textAlign = align || 'left'; g.textBaseline = 'middle';
+  g.fillText(s, x, y);
+}
+function planeText(txt, x, y, z, size, color, align) {
+  var a = KX * VIEW.k, b = LX * VIEW.k, c = -KY * VIEW.k, d = -LY * VIEW.k;
+  var p = P(x, y, z);
+  g.save();
+  g.setTransform(a * SCALE, b * SCALE, c * SCALE, d * SCALE, p[0] * SCALE, p[1] * SCALE);
+  g.fillStyle = color;
+  g.font = size + 'px "PingFang SC","Microsoft YaHei",sans-serif';
+  g.textAlign = align || 'left'; g.textBaseline = 'alphabetic';
+  g.fillText(txt, 0, 0);
+  g.restore();
+}
+function strokeCable(pts, z, color, w) {
+  g.beginPath();
+  for (var i = 0; i < pts.length; i++) {
+    var q = P(pts[i][0], pts[i][1], z + Math.sin(i / (pts.length - 1) * Math.PI) * 5);
+    if (i) g.lineTo(q[0], q[1]); else g.moveTo(q[0], q[1]);
+  }
+  g.strokeStyle = color; g.lineWidth = w; g.lineCap = 'round'; g.lineJoin = 'round';
+  g.stroke();
+}
+
+/* ---------------- 静态背景（预烘焙一次） ---------------- */
+function makeSprite(size, draw) {
+  var c = document.createElement('canvas'); c.width = size; c.height = size;
+  var cc = c.getContext('2d'); draw(cc, size); return c;
+}
+function buildSprites() {
+  glowSprite = makeSprite(256, function (cc, s) {
+    var rg = cc.createRadialGradient(s / 2, s / 2, 2, s / 2, s / 2, s / 2);
+    rg.addColorStop(0, 'rgba(255,246,206,.95)');
+    rg.addColorStop(.22, 'rgba(255,226,150,.60)');
+    rg.addColorStop(.55, 'rgba(255,198,110,.18)');
+    rg.addColorStop(1, 'rgba(255,190,100,0)');
+    cc.fillStyle = rg; cc.fillRect(0, 0, s, s);
+  });
+  shadowSprite = makeSprite(128, function (cc, s) {
+    var rg = cc.createRadialGradient(s / 2, s / 2, 2, s / 2, s / 2, s / 2);
+    rg.addColorStop(0, 'rgba(0,0,0,.55)');
+    rg.addColorStop(.55, 'rgba(0,0,0,.30)');
+    rg.addColorStop(1, 'rgba(0,0,0,0)');
+    cc.fillStyle = rg; cc.fillRect(0, 0, s, s);
+  });
+  litPool = makeSprite(256, function (cc, s) {
+    var rg = cc.createRadialGradient(s / 2, s / 2, 2, s / 2, s / 2, s / 2);
+    rg.addColorStop(0, 'rgba(255,214,140,.30)');
+    rg.addColorStop(.5, 'rgba(255,206,130,.12)');
+    rg.addColorStop(1, 'rgba(255,200,120,0)');
+    cc.fillStyle = rg; cc.fillRect(0, 0, s, s);
+  });
+}
+function bakeStatic() {
+  var c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(W * SCALE));
+  c.height = Math.max(1, Math.round(H * SCALE));
+  var cc = c.getContext('2d');
+  var old = g; g = cc;
+  g.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  drawBackground();
+  drawWallBoard();
+  drawShelf();
+  drawClampLight();
+  drawTable();
+  drawLightCone();
+  drawVignette();
+  g = old;
+  return c;
+}
+function drawBackground() {
+  var gr = g.createLinearGradient(0, 0, 0, 620);
+  gr.addColorStop(0, '#1c150e'); gr.addColorStop(.55, C.wall1); gr.addColorStop(1, '#2e2218');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  var rg = g.createRadialGradient(54, -20, 8, 120, 150, 420);
+  rg.addColorStop(0, 'rgba(255,214,150,.26)');
+  rg.addColorStop(.45, 'rgba(255,200,130,.07)');
+  rg.addColorStop(1, 'rgba(255,200,130,0)');
+  g.fillStyle = rg; g.fillRect(0, 0, W, 640);
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+  var beam = g.createLinearGradient(0, 0, 300, 500);
+  beam.addColorStop(0, 'rgba(255,206,140,.055)'); beam.addColorStop(1, 'rgba(255,206,140,0)');
+  poly([[10, -30], [190, -30], [470, 640], [250, 640]], beam);
+  g.restore();
+  g.globalAlpha = .28;
+  for (var y = 180; y < 520; y += 96) line([0, y], [W, y + 10], 'rgba(0,0,0,.35)', 1);
+  g.globalAlpha = 1;
+  var seed = 7;
+  function rnd() { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }
+  g.fillStyle = 'rgba(255,222,170,.30)';
+  for (var i = 0; i < 24; i++) {
+    var px = rnd() * 370, py = 120 + rnd() * 430, pr = .6 + rnd() * 1.4;
+    g.globalAlpha = .10 + rnd() * .25;
+    g.beginPath(); g.arc(px, py, pr, 0, 6.284); g.fill();
+  }
+  g.globalAlpha = 1;
+}
+function drawWallBoard() {
+  var q = [P(-340, 146, 0), P(340, 146, 0), P(340, 146, 900), P(-340, 146, 900)];
+  var gr = g.createLinearGradient(0, 250, 0, 600);
+  gr.addColorStop(0, '#38443f'); gr.addColorStop(.6, '#2e3934'); gr.addColorStop(1, '#242d29');
+  poly(q, gr, { stroke: 'rgba(0,0,0,.55)', lw: 1 });
+  g.save(); poly(q, null); g.clip();
+  g.fillStyle = 'rgba(0,0,0,.30)';
+  for (var hx = -330; hx <= 330; hx += 24) {
+    for (var hz = 28; hz <= 880; hz += 24) {
+      var p = P(hx, 145.4, hz);
+      g.beginPath(); g.arc(p[0], p[1], 1.5, 0, 6.284); g.fill();
+    }
+  }
+  var rg = g.createLinearGradient(100, 280, 260, 560);
+  rg.addColorStop(0, 'rgba(255,220,160,.09)'); rg.addColorStop(1, 'rgba(255,220,160,0)');
+  poly(q, rg);
+  g.restore();
+  box(112, 141.8, 120, 120, 143.4, 186, '#75827e');
+  [120, 186].forEach(function (z) {
+    var p = P(116, 141.4, z);
+    g.beginPath(); g.arc(p[0], p[1], 5.2, 0, 6.284);
+    g.strokeStyle = '#75827e'; g.lineWidth = 3; g.stroke();
+    g.beginPath(); g.arc(p[0], p[1], 2.1, 0, 6.284);
+    g.fillStyle = '#171d1b'; g.fill();
+  });
+  for (var r = 15; r >= 4; r -= 3.6) {
+    var pts = [];
+    for (var t = 0; t <= 6.283; t += .3) pts.push(P(-170 + Math.cos(t) * r * .55, 141.8, 132 + Math.sin(t) * r));
+    poly(pts, null, { stroke: r > 8 ? '#3d4950' : '#55636b', lw: 2.2 });
+  }
+}
+function drawShelf() {
+  var Y = 128, Z = 250, X0 = 24, X1 = 176;
+  box(X0, Y, Z, X1, Y + 22, Z + 7, '#5a4331', { front: .66, side: .5, top: 1.02 });
+  var jars = [
+    { x: 52, h: 30, tint: 'rgba(190,160,90,.55)', label: '#c98a2b' },
+    { x: 92, h: 36, tint: 'rgba(140,180,190,.45)', label: '#8fb6c4' },
+    { x: 132, h: 26, tint: 'rgba(200,210,190,.40)', label: '#cfc6b4' }
+  ];
+  jars.forEach(function (j) {
+    var x0 = j.x - 12, x1 = j.x + 12, z0 = Z + 7, z1 = Z + 7 + j.h;
+    poly([P(x0, Y + 4, z0), P(x1, Y + 4, z0), P(x1, Y + 4, z1), P(x0, Y + 4, z1)], j.tint, { stroke: 'rgba(255,255,255,.22)', lw: 1 });
+    box(x0 - 1, Y + 3, z1, x1 + 1, Y + 21, z1 + 5, '#8c959b');
+    g.fillStyle = rgba(j.label, .75);
+    for (var k = 0; k < 6; k++) {
+      var p = P(x0 + 4 + (k % 3) * 7, Y + 4, z0 + 5 + Math.floor(k / 3) * 7);
+      g.beginPath(); g.arc(p[0], p[1], 2, 0, 6.284); g.fill();
+    }
+  });
+}
+function drawClampLight() {
+  var X = -186, Y = 118;
+  box(X - 4, Y - 4, 330, X + 4, Y + 10, 372, '#3a4448');
+  var zb = 322, zt = 352;
+  var lb = [P(X - 22, Y - 10, zb), P(X + 22, Y - 10, zb), P(X + 22, Y + 26, zb), P(X - 22, Y + 26, zb)];
+  var lt = [P(X - 9, Y - 2, zt), P(X + 9, Y - 2, zt), P(X + 9, Y + 18, zt), P(X - 9, Y + 18, zt)];
+  poly([lb[0], lb[1], lt[1], lt[0]], shade('#4c6b5f', .82), { stroke: 'rgba(0,0,0,.35)', lw: 1 });
+  poly([lb[2], lb[1], lt[1], lt[2]], shade('#4c6b5f', .68), { stroke: 'rgba(0,0,0,.35)', lw: 1 });
+  poly(lt, shade('#4c6b5f', 1.1));
+  var b = P(X, Y + 8, zb - 4);
+  g.drawImage(glowSprite, b[0] - 26, b[1] - 26, 52, 52);
+}
+function drawTable() {
+  var top = [P(-190, 130, 0), P(190, 130, 0), P(190, -130, 0), P(-190, -130, 0)];
+  var gr = g.createLinearGradient(0, 540, 0, 690);
+  gr.addColorStop(0, C.wood0); gr.addColorStop(.55, C.wood1); gr.addColorStop(1, C.wood2);
+  poly(top, gr);
+  g.save(); poly(top, null); g.clip();
+  for (var y = -126; y <= 126; y += 8) {
+    var a = P(-190, y, 0), b = P(190, y, 0);
+    g.strokeStyle = 'rgba(26,14,7,' + (0.08 + 0.06 * Math.abs(Math.sin(y * 0.9))) + ')';
+    g.lineWidth = 1.1; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke();
+  }
+  var rg = g.createRadialGradient(80, 548, 8, 150, 620, 300);
+  rg.addColorStop(0, 'rgba(255,220,160,.22)'); rg.addColorStop(1, 'rgba(255,220,160,0)');
+  poly(top, rg); g.restore();
+  var mat = [P(-118, -8, .5), P(118, -8, .5), P(118, 122, .5), P(-118, 122, .5)];
+  poly(mat, 'rgba(34,48,42,.92)', { stroke: 'rgba(0,0,0,.5)', lw: 1 });
+  var apron = [P(-190, -130, 0), P(190, -130, 0), P(190, -130, -170), P(-190, -130, -170)];
+  var ag = g.createLinearGradient(0, 665, 0, 844);
+  ag.addColorStop(0, C.apron0); ag.addColorStop(1, C.apron1);
+  poly(apron, ag);
+  line(P(-190, -130, 0), P(190, -130, 0), 'rgba(255,214,150,.26)', 2);
+}
+function drawLightCone() {
+  var a = P(-186, 126, 318);
+  var q = [[a[0] - 13, a[1] + 5], [a[0] + 13, a[1] + 5], [a[0] + 132, 700], [a[0] - 60, 712]];
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+  poly(q, null); g.clip();
+  var gr = g.createRadialGradient(a[0], a[1], 5, a[0] + 30, a[1] + 130, 520);
+  gr.addColorStop(0, 'rgba(255,226,175,.16)');
+  gr.addColorStop(.45, 'rgba(255,214,155,.07)');
+  gr.addColorStop(1, 'rgba(255,210,150,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  g.restore();
+}
+function drawVignette() {
+  var vg = g.createRadialGradient(W / 2, 430, 210, W / 2, 430, 560);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,.55)');
+  g.fillStyle = vg; g.fillRect(0, 0, W, H);
+}
+
+/* ---------------- 台灯与底座 ---------------- */
+var BX0 = -70, BY0 = 26, BX1 = 70, BY1 = 94, BZ = 36;
+var WIN = { x0: -50, x1: 50, z0: 4, z1: 32 };
+
+function flatShadow(x0, y0, x1, y1, z, a) {
+  var c = P((x0 + x1) / 2, (y0 + y1) / 2, 0);
+  var w = Math.abs(P(x1, y1, 0)[0] - P(x0, y0, 0)[0]) * 1.15 + 26;
+  var h = w * 0.42;
+  g.globalAlpha = a;
+  g.drawImage(shadowSprite, c[0] - w / 2 + 3, c[1] - h / 2 + 2, w, h);
+  g.globalAlpha = 1;
+}
+
+function drawMachine() {
+  flatShadow(BX0, BY0, BX1, BY1, BZ, .52);
+  box(BX0, BY0, 0, BX1, BY1, BZ, C.steel, { front: .72, side: .52, top: .95 });
+  drawWindow();
+  box(-7, 52, BZ, 7, 66, 152, C.steelDk, { front: .60, side: .46, top: 1 });
+  box(-12, 49, 74, 12, 69, 90, C.brass, { front: .78, side: .62, top: 1.1 });
+  drawShade();
+  drawSwitch();
+  drawPowerButton();
+  drawLooseWire();
+  drawCover();
+  g.save();
+  g.strokeStyle = C.black; g.lineWidth = 4.5; g.lineCap = 'round';
+  g.beginPath();
+  var ca = P(60, 94, 8), cb = P(88, 118, 2), cc = P(120, 128, 1), cd = P(160, 120, 1);
+  g.moveTo(ca[0], ca[1]); g.bezierCurveTo(cb[0], cb[1], cc[0], cc[1], cd[0], cd[1]);
+  g.stroke(); g.restore();
+}
+
+function drawWindow() {
+  var yf = BY0 - .1;
+  poly([P(WIN.x0, yf, WIN.z0), P(WIN.x1, yf, WIN.z0), P(WIN.x1, yf, WIN.z1), P(WIN.x0, yf, WIN.z1)],
+    'rgba(15,20,18,.98)', { stroke: 'rgba(232,201,146,.65)', lw: 1.2 });
+  var yi = yf + 6;
+  var back = [P(WIN.x0 + 2, yi, WIN.z0 + 1.5), P(WIN.x1 - 2, yi, WIN.z0 + 1.5), P(WIN.x1 - 2, yi, WIN.z1 - 1.5), P(WIN.x0 + 2, yi, WIN.z1 - 1.5)];
+  poly(back, '#77837c');
+  var sg = g.createLinearGradient(0, back[2][1], 0, back[0][1]);
+  sg.addColorStop(0, 'rgba(0,0,0,0)'); sg.addColorStop(1, 'rgba(0,0,0,.42)');
+  poly(back, sg);
+
+  // 6V 电池组：一整块，三道分节线，右端黄铜正极
+  var bx0 = -46, bx1 = -22, bz0 = 8, bz1 = 28, by = yi - 1;
+  poly([P(bx0, by, bz0), P(bx1, by, bz0), P(bx1, by, bz1), P(bx0, by, bz1)], '#39413e',
+    { stroke: 'rgba(0,0,0,.7)', lw: 1 });
+  poly([P(bx0, by, bz1), P(bx1, by, bz1), P(bx1, by + 4, bz1), P(bx0, by + 4, bz1)], '#4d5753');
+  for (var j = 1; j < 3; j++) {
+    var xx = bx0 + (bx1 - bx0) * j / 3;
+    line(P(xx, by - .1, bz0 + 1), P(xx, by - .1, bz1 - 1), 'rgba(0,0,0,.55)', 1);
+  }
+  poly([P(bx1 - 3, by - .2, bz1 - 10), P(bx1, by - .2, bz1 - 10), P(bx1, by - .2, bz1 - 5), P(bx1 - 3, by - .2, bz1 - 5)], '#c9a464');
+  g.save(); g.strokeStyle = '#b4462e'; g.lineWidth = 1.8; g.lineCap = 'round';
+  var r0 = P(bx1 - 1.5, by - .4, bz1 - 7.5), r1 = P(6, by - .4, 30), r2 = P(20, by - .4, 23);
+  g.beginPath(); g.moveTo(r0[0], r0[1]); g.quadraticCurveTo(r1[0], r1[1], r2[0], r2[1]); g.stroke();
+  g.restore();
+
+  terminal(-20, by - .5, 20, '−');
+  terminal(20, by - .5, 20, '+');
+
+  var wp = P(WIN.x0, yf, 18);
+  tag('接线柱', wp[0] - 50, wp[1] + 16, wp[0] + 2, wp[1] - 2, 'left');
+}
+function tag(txt, x, y, lx, ly, align) {
+  g.font = '10px "PingFang SC","Microsoft YaHei",sans-serif';
+  var w = g.measureText(txt).width + 12;
+  var bx = align === 'right' ? x - w : x;
+  rr(bx, y - 11, w, 17, 8);
+  g.fillStyle = 'rgba(10,12,10,.72)'; g.fill();
+  g.strokeStyle = 'rgba(224,192,136,.28)'; g.lineWidth = 1; g.stroke();
+  text(txt, bx + 6, y + 1, 10, '#d8cba8');
+  line([align === 'right' ? bx + w : bx, y - 2], [lx, ly], 'rgba(224,192,136,.4)', 1, [2, 2]);
+}
+function labelPlate() {
+  // 掀盖后给盖板一个轻标，避免它看着像桌子上的板子
+  var q = coverQuad();
+  text('盖板', (q[0][0] + q[1][0]) / 2, q[0][1] - 6, 10, 'rgba(216,203,168,.75)', 'center', '700');
+}
+function terminal(x, yFront, zMid, sign) {
+  var w = 9;
+  poly([P(x - w, yFront, zMid - 9), P(x + w, yFront, zMid - 9), P(x + w, yFront, zMid + 9), P(x - w, yFront, zMid + 9)],
+    '#c9a464', { stroke: 'rgba(0,0,0,.5)', lw: 1 });
+  poly([P(x - w, yFront, zMid + 9), P(x + w, yFront, zMid + 9), P(x + w, yFront + 6, zMid + 9), P(x - w, yFront + 6, zMid + 9)], '#e5c584');
+  line(P(x - w + 1, yFront - .2, zMid + 10), P(x + w - 1, yFront - .2, zMid + 10), 'rgba(255,255,255,.4)', 1);
+  var sp = P(x, yFront - .4, zMid - 13);
+  text(sign, sp[0], sp[1] + 5, 15, '#f2e5c4', 'center', '700');
+}
+function drawShade() {
+  var zb = 150, zt = 188;
+  if (STATE.lit) {
+    var bb = P(0, 59, 154);
+    g.save(); g.globalCompositeOperation = 'lighter'; g.globalAlpha = .9;
+    g.drawImage(glowSprite, bb[0] - 78, bb[1] - 78, 156, 156);
+    g.restore();
+  }
+  var rb = { x: 56, y0: 30, y1: 88 }, rt = { x: 20, y0: 50, y1: 70 };
+  var lb = [P(-rb.x, rb.y0, zb), P(rb.x, rb.y0, zb), P(rb.x, rb.y1, zb), P(-rb.x, rb.y1, zb)];
+  var lt = [P(-rt.x, rt.y0, zt), P(rt.x, rt.y0, zt), P(rt.x, rt.y1, zt), P(-rt.x, rt.y1, zt)];
+  poly([lb[2], lb[1], lt[1], lt[2]], shade('#4c6b5f', .55), { stroke: 'rgba(0,0,0,.35)', lw: 1 });
+  poly([lb[0], lb[1], lt[1], lt[0]], shade('#4c6b5f', .95), { stroke: 'rgba(0,0,0,.35)', lw: 1 });
+  poly(lt, shade('#4c6b5f', 1.15), { stroke: 'rgba(255,214,150,.25)', lw: 1 });
+  poly([P(-rb.x + 8, rb.y0 + 4, zb + 1), P(rb.x - 8, rb.y0 + 4, zb + 1), P(rt.x, rt.y0 + 2, zt - 2), P(-rt.x, rt.y0 + 2, zt - 2)], 'rgba(18,24,21,.85)');
+  var sock = P(0, 59, 146);
+  g.beginPath(); g.ellipse(sock[0], sock[1], 7, 3.6, 0, 0, 6.284);
+  g.fillStyle = C.brass; g.fill(); g.strokeStyle = 'rgba(0,0,0,.5)'; g.lineWidth = 1; g.stroke();
+  line(lb[0], lb[1], 'rgba(255,222,170,.35)', 2);
+  drawBulbInShade();
+}
+function drawBulbInShade() {
+  var b = P(0, 59, 154);
+  if (!STATE.lit) {
+    g.beginPath(); g.arc(b[0], b[1], 2.6, 0, 6.284);
+    g.fillStyle = 'rgba(201,164,100,.85)'; g.fill();
+    return;
+  }
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+  var rg = g.createRadialGradient(b[0], b[1], 1, b[0], b[1], 17);
+  rg.addColorStop(0, 'rgba(255,250,225,.9)');
+  rg.addColorStop(.55, 'rgba(255,226,150,.4)');
+  rg.addColorStop(1, 'rgba(255,200,120,0)');
+  g.fillStyle = rg;
+  g.beginPath(); g.arc(b[0], b[1], 17, 0, 6.284); g.fill();
+  g.restore();
+}
+function drawLooseWire() {
+  var start = P(0, 58, BZ + 1);
+  var tip = P(4, BY0 - 2.4, 24);
+  function path() {
+    g.beginPath(); g.moveTo(start[0], start[1]);
+    g.bezierCurveTo(start[0] - 12, start[1] + 16, tip[0] - 8, tip[1] - 14, tip[0], tip[1]);
+  }
+  g.save();
+  g.lineCap = 'round';
+  g.strokeStyle = 'rgba(8,12,10,.9)'; g.lineWidth = 7.2; path(); g.stroke();
+  g.strokeStyle = '#b8c2be'; g.lineWidth = 4.6; path(); g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,.28)'; g.lineWidth = 1.2; path(); g.stroke();
+  g.strokeStyle = '#e0a24a'; g.lineWidth = 2.4;
+  for (var i = 0; i < 5; i++) {
+    var ang = -2.5 + i * 0.5;
+    g.beginPath(); g.moveTo(tip[0], tip[1]);
+    g.lineTo(tip[0] + Math.cos(ang) * 9, tip[1] - Math.sin(ang) * 6);
+    g.stroke();
+  }
+  g.fillStyle = '#f0b45c';
+  g.beginPath(); g.arc(tip[0], tip[1], 2.2, 0, 6.284); g.fill();
+  if (STATE.wire) {
+    var post = STATE.wire === 'gnd' ? P(-20, BY0 - 1.2, 22) : P(20, BY0 - 1.2, 22);
+    g.strokeStyle = 'rgba(8,12,10,.9)'; g.lineWidth = 6.6;
+    g.beginPath(); g.moveTo(tip[0], tip[1]); g.quadraticCurveTo((tip[0] + post[0]) / 2, tip[1] + 6, post[0], post[1]); g.stroke();
+    g.strokeStyle = '#b8c2be'; g.lineWidth = 4.2;
+    g.beginPath(); g.moveTo(tip[0], tip[1]); g.quadraticCurveTo((tip[0] + post[0]) / 2, tip[1] + 6, post[0], post[1]); g.stroke();
+    g.strokeStyle = 'rgba(255,255,255,.22)'; g.lineWidth = 1; g.stroke();
+  }
+  g.restore();
+}
+function coverQuad() {
+  var t = STATE.cover, e = 1 - Math.pow(1 - t, 3);
+  // 关：堵在检修窗上；开：平放在机身正前方台面（世界坐标同尺寸 100×28）
+  var A = [[WIN.x0, BY0, WIN.z1], [WIN.x1, BY0, WIN.z1], [WIN.x1, BY0, WIN.z0], [WIN.x0, BY0, WIN.z0]];
+  var B = [[-19, -71, 1], [81, -71, 1], [81, -43, 1], [-19, -43, 1]];
+  var out = [], lift = Math.sin(Math.PI * e) * 12;
+  for (var i = 0; i < 4; i++) {
+    out.push(P(A[i][0] + (B[i][0] - A[i][0]) * e,
+               A[i][1] + (B[i][1] - A[i][1]) * e - lift * .6,
+               A[i][2] + (B[i][2] - A[i][2]) * e + lift));
+  }
+  return out;
+}
+function drawCover() {
+  var q = coverQuad();
+  var e = 1 - Math.pow(1 - STATE.cover, 3);
+  if (e > .02) {
+    // 落在台面上的接触阴影 + 板厚
+    var off = 3.6 * e;
+    poly([[q[0][0] + off, q[0][1] + off * .8], [q[1][0] + off, q[1][1] + off * .8],
+          [q[2][0] + off, q[2][1] + off * .8], [q[3][0] + off, q[3][1] + off * .8]],
+      'rgba(6,8,7,' + (.42 * e).toFixed(2) + ')');
+    poly([[q[3][0], q[3][1]], [q[2][0], q[2][1]], [q[2][0], q[2][1] + 3.2 * e], [q[3][0], q[3][1] + 3.2 * e]],
+      'rgba(70,74,70,' + (.9 * e).toFixed(2) + ')', { stroke: 'rgba(0,0,0,.5)', lw: .8 });
+  }
+  var gr = g.createLinearGradient(q[0][0], q[0][1], q[2][0], q[2][1]);
+  gr.addColorStop(0, shade(C.steel, 1.02)); gr.addColorStop(.55, shade(C.steel, .82)); gr.addColorStop(1, shade(C.steel, .62));
+  poly(q, gr, { stroke: 'rgba(0,0,0,.55)', lw: 1.2 });
+  function lerp(a, b, k) { return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k]; }
+  for (var i = 0; i < 3; i++) {
+    var s = 0.28 + i * 0.22;
+    line(lerp(q[0], q[3], s), lerp(q[1], q[2], s), 'rgba(0,0,0,.28)', 1.2);
+    line(lerp(q[0], q[3], s - .05), lerp(q[1], q[2], s - .05), 'rgba(255,255,255,.12)', 1);
+  }
+  var n = lerp(q[0], q[3], .94);
+  g.beginPath(); g.ellipse(n[0], n[1], 8, 3, 0, 0, 6.284);
+  g.fillStyle = 'rgba(20,24,22,.7)'; g.fill();
+  if (STATE.cover > .05) {
+    var a0 = P(WIN.x0, BY0, WIN.z1), a1 = P(WIN.x1, BY0, WIN.z1);
+    g.save(); g.setLineDash([3, 4]); g.globalAlpha = .35;
+    line(a0, q[0], 'rgba(224,192,136,.8)', 1);
+    line(a1, q[1], 'rgba(224,192,136,.8)', 1);
+    g.restore();
+    line(q[3], q[2], 'rgba(255,214,150,.35)', 1.5);
+    if (STATE.cover > .8 && STATE.screen === 'bench') {
+      tag('盖板已取下', q[0][0] + 2, q[0][1] - 15, q[0][0] + 8, q[0][1] - 1, 'left');
+    }
+  }
+}
+function drawSwitch() {
+  var x0 = -64, y0 = 38, x1 = -30, y1 = 78, z = BZ;
+  // 接触阴影：贴在机身顶面，向右下偏，三层叠出软边
+  for (var i = 3; i >= 1; i--) {
+    var pd = 2 + i * 3;
+    poly([P(x0 - pd + 3, y0 - pd, z + .2), P(x1 + pd + 3, y0 - pd, z + .2),
+          P(x1 + pd + 3, y1 + pd, z + .2), P(x0 - pd + 3, y1 + pd, z + .2)],
+      'rgba(8,10,9,' + (.10 + i * .03).toFixed(2) + ')');
+  }
+  // 胶木底座：下沿托板 + 上台面，两个三面体
+  box(x0 - 3, y0 - 3, z, x1 + 3, y1 + 3, z + 4, '#4a382b', { front: .98, side: .70, top: 1.18 });
+  box(x0, y0, z + 4, x1, y1, z + 9, '#3a2c22', { front: .92, side: .66, top: 1.08 });
+  [[x0 + 1, y0 + 1], [x1 - 1, y0 + 1], [x1 - 1, y1 - 1], [x0 + 1, y1 - 1]].forEach(function (p) {
+    var q = P(p[0], p[1], z + 4.2);
+    g.beginPath(); g.arc(q[0], q[1], 2, 0, 6.284); g.fillStyle = '#8a7656'; g.fill();
+    g.strokeStyle = 'rgba(0,0,0,.55)'; g.lineWidth = .9; g.stroke();
+  });
+  // 金属拨杆座 + 拨杆
+  var c = P((x0 + x1) / 2, (y0 + y1) / 2, z + 10);
+  g.beginPath(); g.ellipse(c[0], c[1], 10, 5.2, 0, 0, 6.284);
+  g.fillStyle = '#c9a464'; g.fill();
+  g.strokeStyle = 'rgba(0,0,0,.55)'; g.lineWidth = 1.1; g.stroke();
+  var ang = STATE.switchOn ? -0.58 : 0.68;
+  var lx = c[0] + Math.cos(ang) * 16, ly = c[1] + Math.sin(ang) * 13 - 5;
+  line([c[0], c[1] - 2], [lx, ly], 'rgba(0,0,0,.5)', 6.4);
+  line([c[0], c[1] - 2], [lx, ly], '#b3bec2', 3.8);
+  g.beginPath(); g.arc(lx, ly, 5, 0, 6.284);
+  g.fillStyle = STATE.switchOn ? '#e8dcc0' : '#9c8f78'; g.fill();
+  g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = 1; g.stroke();
+}
+function powerBtnPos() { return P(44, 58, BZ + 1); }
+function drawPowerButton() {
+  var p = powerBtnPos();
+  g.beginPath(); g.arc(p[0], p[1], 11, 0, 6.284);
+  g.fillStyle = STATE.lit ? 'rgba(143,208,168,.35)' : 'rgba(40,46,42,.9)'; g.fill();
+  g.strokeStyle = STATE.lit ? 'rgba(143,208,168,.9)' : 'rgba(224,192,136,.45)'; g.lineWidth = 1.4; g.stroke();
+  g.beginPath(); g.arc(p[0], p[1], 6, -0.6, 3.8); g.strokeStyle = '#d9c9a3'; g.lineWidth = 1.6; g.stroke();
+  line([p[0], p[1] - 7], [p[0], p[1] - 2], '#d9c9a3', 1.8);
+}
+
+/* ---------------- 万用表 ---------------- */
+var MET = { x0: 96, y0: 18, x1: 158, y1: 74, z: 26 };
+function drawMeter() {
+  flatShadow(MET.x0, MET.y0, MET.x1, MET.y1, MET.z, .40);
+  box(MET.x0, MET.y0, 0, MET.x1, MET.y1, MET.z, '#3a4448', { front: .70, side: .55, top: .98 });
+  var lx0 = MET.x0 + 7, lx1 = MET.x1 - 7, ly0 = MET.y0 + 7, ly1 = MET.y0 + 30;
+  poly([P(lx0, ly0, MET.z + .3), P(lx1, ly0, MET.z + .3), P(lx1, ly1, MET.z + .3), P(lx0, ly1, MET.z + .3)],
+    '#b9c9a0', { stroke: 'rgba(0,0,0,.5)', lw: 1 });
+  var lcdc = P((lx0 + lx1) / 2, (ly0 + ly1) / 2, MET.z + .6);
+  g.save(); g.translate(lcdc[0], lcdc[1]); g.rotate(0.17);
+  g.fillStyle = '#28331f'; g.font = '700 8px "SF Mono",Menlo,monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(STATE.meterMode && !(STATE.probeA && STATE.probeB) ? '---' : (STATE.meterText || '0.000'), 0, 0);
+  g.font = '6px "SF Mono",Menlo,monospace'; g.textAlign = 'right'; g.fillText('V', 19, -3);
+  g.restore();
+  var k = P((MET.x0 + MET.x1) / 2 + 14, MET.y0 + 44, MET.z + .4);
+  g.beginPath(); g.arc(k[0], k[1], 7, 0, 6.284); g.fillStyle = '#2b3236'; g.fill();
+  g.strokeStyle = 'rgba(224,192,136,.45)'; g.lineWidth = 1.2; g.stroke();
+  var kp = P((MET.x0 + MET.x1) / 2 + 18, MET.y0 + 44, MET.z + .4);
+  line(k, kp, C.cream, 2);
+  [[MET.x0 + 12, 8], [MET.x0 + 34, 8]].forEach(function (o, i) {
+    var h = P(o[0], MET.y0 - .4, o[1]);
+    g.beginPath(); g.arc(h[0], h[1], 4.2, 0, 6.284); g.fillStyle = i ? '#5f7f9f' : '#a8c0d6'; g.fill();
+    g.strokeStyle = 'rgba(0,0,0,.55)'; g.lineWidth = 1; g.stroke();
+  });
+  if (STATE.meterMode) drawProbes();
+}
+function probePoints() {
+  return {
+    La: P(0, 59, 151),
+    Lb: P(-20, BY0 - .8, 22)
+  };
+}
+function drawProbe(which, color, pt) {
+  var jack = P(MET.x0 + (which === 'La' ? 12 : 34), MET.y0 - .6, 8);
+  var dx = jack[0] - pt[0], dy = jack[1] - pt[1], L = Math.hypot(dx, dy) || 1;
+  dx /= L; dy /= L;
+  // 胶套笔身：沿引线方向伸出，深度按支区分（La 长、Lb 短）
+  var hl = which === 'La' ? 22 : 15;
+  var bx = pt[0] + dx * 3, by = pt[1] + dy * 3;
+  var hx = bx + dx * hl, hy = by + dy * hl;
+  g.save(); g.strokeStyle = color; g.lineWidth = 2.6; g.lineCap = 'round';
+  g.beginPath(); g.moveTo(jack[0], jack[1]);
+  g.bezierCurveTo(jack[0] - 30, jack[1] + 40, hx + dx * 26, hy + dy * 26, hx, hy);
+  g.stroke();
+  g.strokeStyle = 'rgba(255,255,255,.20)'; g.lineWidth = 1; g.stroke();
+  g.restore();
+  line([bx, by], [hx, hy], 'rgba(8,12,16,.75)', 7.2);
+  line([bx, by], [hx, hy], color, 4.6);
+  line([bx + dx * 2, by + dy * 2], [hx - dx * 2, hy - dy * 2], 'rgba(255,255,255,.30)', 1.2);
+  line([bx, by], [pt[0], pt[1]], '#c9ced1', 1.8);            // 钢针
+  g.beginPath(); g.arc(pt[0], pt[1], 1.8, 0, 6.284); g.fillStyle = '#e8eef0'; g.fill();
+  // 笔尖字母环
+  var rx = bx + dx * 4.5, ry = by + dy * 4.5;
+  g.beginPath(); g.arc(rx, ry, 6.4, 0, 6.284); g.fillStyle = 'rgba(10,16,20,.92)'; g.fill();
+  g.strokeStyle = color; g.lineWidth = 1.4; g.stroke();
+  text(which, rx, ry + 2.4, 6.6, '#e2ecf3', 'center', '700');
+}
+function drawProbes() {
+  var pp = probePoints();
+  if (STATE.probeA) drawProbe('La', '#a8c0d6', pp.La);
+  if (STATE.probeB) drawProbe('Lb', '#5f7f9f', pp.Lb);
+  if (!STATE.probeA) pulseRing(pp.La, 'La', '#a8c0d6');
+  else if (!STATE.probeB) pulseRing(pp.Lb, 'Lb', '#5f7f9f');
+}
+function pulseRing(p, label, color) {
+  var a = .45 + .3 * Math.sin(now() / 260);
+  g.beginPath(); g.arc(p[0], p[1], 10, 0, 6.284);
+  g.strokeStyle = color; g.globalAlpha = a; g.lineWidth = 1.6; g.stroke(); g.globalAlpha = 1;
+  text(label, p[0], p[1] - 14, 10, color, 'center', '700');
+}
+
+/* ---------------- 备件盘 / 备件灯泡 ---------------- */
+var TRAY = { x0: -152, y0: -110, x1: -94, y1: -62, z: 8 };
+function drawTray() {
+  flatShadow(TRAY.x0, TRAY.y0, TRAY.x1, TRAY.y1, TRAY.z, .34);
+  box(TRAY.x0, TRAY.y0, 0, TRAY.x1, TRAY.y1, TRAY.z, '#4a3a2a', { front: .62, side: .46, top: .92 });
+  poly([P(TRAY.x0 + 3, TRAY.y0 + 3, TRAY.z - 1), P(TRAY.x1 - 3, TRAY.y0 + 3, TRAY.z - 1), P(TRAY.x1 - 3, TRAY.y1 - 3, TRAY.z - 1), P(TRAY.x0 + 3, TRAY.y1 - 3, TRAY.z - 1)], '#3a3026');
+  [[[-146, -104], [-138, -98], [-128, -84], [-116, -70]],
+   [[-112, -104], [-104, -98], [-100, -84], [-106, -70]]].forEach(function (pts) {
+    strokeCable(pts, 12, 'rgba(0,0,0,.55)', 6.4);
+    strokeCable(pts, 12.6, '#9fb3bd', 4.4);
+    strokeCable(pts, 13.2, 'rgba(255,255,255,.35)', 1.2);
+    [pts[0], pts[pts.length - 1]].forEach(function (q) {
+      var pp = P(q[0], q[1], 12.6);
+      g.beginPath(); g.arc(pp[0], pp[1], 3.4, 0, 6.284); g.fillStyle = C.brass; g.fill();
+    });
+  });
+  text('备件', P(-146, -105, TRAY.z)[0] + 2, P(-146, -105, TRAY.z)[1] - 12, 9, 'rgba(239,230,212,.65)', 'left', '700');
+}
+var SPARE = { x: -30, y: -108 };
+function drawSpareBulb() {
+  if (STATE.bulbReplaced) return;
+  var X = SPARE.x, Y = SPARE.y;
+  flatShadow(X - 12, Y - 12, X + 12, Y + 12, 16, .30);
+  box(X - 11, Y - 11, 0, X + 11, Y + 11, 14, '#cfc6b4', { front: .78, side: .60, top: 1.05 });
+  poly([P(X - 7, Y - 7, 14), P(X + 7, Y - 7, 14), P(X + 7, Y - 7, 24), P(X - 7, Y - 7, 24)], C.brass, { stroke: 'rgba(0,0,0,.4)', lw: 1 });
+  for (var z = 16; z <= 22; z += 2.4) line(P(X - 7, Y - 7.1, z), P(X + 7, Y - 7.1, z), 'rgba(60,45,20,.5)', 1);
+  var s = P(X, Y, 38);
+  var rg = g.createRadialGradient(s[0] - 5, s[1] - 6, 1, s[0], s[1], 15);
+  rg.addColorStop(0, 'rgba(255,248,224,.95)'); rg.addColorStop(.6, 'rgba(226,214,178,.62)'); rg.addColorStop(1, 'rgba(180,190,186,.22)');
+  g.beginPath(); g.arc(s[0], s[1], 14, 0, 6.284); g.fillStyle = rg; g.fill();
+  g.strokeStyle = 'rgba(255,255,240,.5)'; g.lineWidth = 1; g.stroke();
+}
+
+/* ---------------- 状态与电学 ---------------- */
+var STATE = {
+  screen: 'order',            // order | bench | settle
+  cover: 0, coverT0: 0, coverFrom: 0, coverTo: 0, coverDur: 0,
+  meterMode: false, probeA: false, probeB: false, meterText: '',
+  wire: null, wireMode: false, // null | 'gnd' | 'plus'
+  switchOn: true,
+  bulbReplaced: false,
+  evidence: [], clock0: 0, fakeClock: null,
+  steps: 0, powerAttempts: 0,
+  lit: false, litAt: 0,
+  powerSeq: null,             // { t0, fixed, bright }
+  hint: '台灯：不亮。底座盖板扣着。',
+  settle: null,               // { fixed, power, design, damage, allStates, stars, t0, feedback }
+  toast: null, toastT0: 0,
+  lastProbe: null,
+  diagram: false, diagramT0: 0, diagramSeen: false,
+  done: false
+};
+var DES = null;               // 设计功率（启动时用求解器算）
+
+function now() { return STATE.fakeClock != null ? STATE.fakeClock : performance.now(); }
+function clockText() {
+  var s = Math.max(0, Math.floor((now() - STATE.clock0) / 1000));
+  var m = Math.floor(s / 60), ss = s % 60;
+  return (m < 10 ? '0' : '') + m + ':' + (ss < 10 ? '0' : '') + ss;
+}
+
+var PROTECTION = PROT.createProtection();
+
+function buildCircuit() {
+  var c = FAULT.applyFaults(L.base, L.faults);
+  var i;
+  for (i = 0; i < c.elements.length; i++) if (c.elements[i].id === 'S1') c.elements[i].closed = STATE.switchOn;
+  if (STATE.wire === 'gnd') c.elements.push({ id: 'W2FIX', type: 'wire', a: 'Lb', b: 'gnd' });
+  if (STATE.wire === 'plus') c.elements.push({ id: 'WX', type: 'wire', a: 'Lb', b: 'B' });
+  return c;
+}
+function readMeter(c) {
+  return METER.readMeter(c || buildCircuit(), { mode: 'voltage', a: 'La', b: 'Lb' });
+}
+function evalCircuit(c) {
+  var j = JUDGE.judge({ circuit: c, acceptance: L.acceptance, protection: PROTECTION });
+  var acc = ACCEPT.checkAcceptance(c, L.acceptance, {});
+  var power = 0;
+  for (var i = 0; i < (acc.results || []).length; i++) power = Math.max(power, acc.results[i].power || 0);
+  return { judge: j, acc: acc, power: power };
+}
+function liveSolve(c) {
+  var r = PROTECTION.solve(c || buildCircuit());
+  return r;
+}
+function fmtV(v) { return (Math.abs(v) < 0.0005 ? 0 : v).toFixed(3) + ' V'; }
+
+/* ---------------- 证据 ---------------- */
+function addEvidence(icon, txt) {
+  for (var i = 0; i < STATE.evidence.length; i++) if (STATE.evidence[i].text === txt) return;
+  STATE.evidence.push({ icon: icon, text: txt, t: clockText() });
+  if (STATE.evidence.length > 8) STATE.evidence.shift();
+}
+function currentReadText() {
+  var m = readMeter();
+  return m && m.ok ? fmtV(m.reading) : '无读数';
+}
+
+/* ---------------- 动作 ---------------- */
+function openCover() {
+  if (STATE.coverTo > .5) return;
+  STATE.coverFrom = STATE.cover; STATE.coverTo = 1; STATE.coverT0 = now(); STATE.coverDur = 420;
+  STATE.steps++;
+  STATE.hint = '盖板已取下。两只接线柱，线头是脱开的。';
+  setTimeout(function () {
+    addEvidence('eye', '目视：底座盖板下，接线柱回线脱开，铜芯露在外');
+    if (!STATE.diagramSeen && STATE.cover > .9 && !STATE.powerSeq) openDiagram(true);
+  }, 430);
+  kick();
+}
+/* ---------------- 线路图附页 ---------------- */
+function openDiagram(auto) {
+  if (STATE.diagram) return;
+  STATE.diagram = true;
+  STATE.diagramT0 = now();
+  if (auto) STATE.diagramSeen = true;
+  kick();
+}
+function closeDiagram() {
+  if (!STATE.diagram) return;
+  STATE.diagram = false;
+  STATE.diagramSeen = true;
+  kick();
+}
+function diagramCard() { return { x: 16, y: 84, w: 343, h: 560 }; }
+function diagramCloseRect() { var c = diagramCard(); return { x: c.x + c.w - 56, y: c.y + 8, w: 48, h: 48 }; }
+function toggleSwitch() {
+  STATE.switchOn = !STATE.switchOn;
+  STATE.steps++;
+  addEvidence('switch', 'S1 拨到' + (STATE.switchOn ? '开' : '关') + '（' + (STATE.switchOn ? '闭合' : '断开') + '）');
+  kick();
+}
+function toggleMeter() {
+  if (STATE.meterMode && STATE.probeA && STATE.probeB) {
+    STATE.probeA = STATE.probeB = false; STATE.meterText = '';
+    STATE.steps++;
+    STATE.hint = '万用表：电压档，未接表笔。';
+    kick(); return;
+  }
+  STATE.meterMode = !STATE.meterMode;
+  STATE.steps++;
+  STATE.probeA = STATE.probeB = false; STATE.meterText = '';
+  if (STATE.meterMode) STATE.wireMode = false;
+  STATE.hint = STATE.meterMode ? '万用表：电压档，未接表笔。' : '万用表：已收起。';
+  kick();
+}
+function tapProbe(which) {
+  if (which === 'La') { STATE.probeA = true; STATE.probeB = false; }
+  else { STATE.probeA = true; STATE.probeB = true; }
+  STATE.steps++;
+  if (STATE.probeA && STATE.probeB) {
+    var m = readMeter();
+    if (m.ok) {
+      STATE.meterText = m.reading.toFixed(3);
+      STATE.lastProbe = m.reading;
+      addEvidence('meter', 'La–Lb 直流 ' + m.reading.toFixed(3) + ' V');
+      STATE.hint = '读数已记录：La–Lb ' + m.reading.toFixed(3) + ' V。接线柱：空着。';
+    }
+  } else {
+    STATE.hint = '万用表：' + (STATE.probeA ? 'La 已接，Lb 未接。' : '未接表笔。');
+  }
+  kick();
+}
+function startWire() {
+  STATE.meterMode = false; STATE.probeA = STATE.probeB = false; STATE.meterText = '';
+  STATE.wire = null;
+  STATE.wireMode = true;
+  STATE.steps++;
+  STATE.hint = '接线柱：两只，空着。';
+  kick();
+}
+function connectWire(post) {
+  if (!STATE.wireMode) return;
+  STATE.wire = post;
+  STATE.wireMode = false;
+  STATE.steps++;
+  var m = readMeter();
+  if (post === 'gnd') {
+    addEvidence('wire', '回线接到左接线柱（−）：La–Lb ' + (m.ok ? m.reading.toFixed(3) : '?') + ' V');
+    STATE.hint = '回线接在左接线柱（−）。';
+  } else {
+    var r = liveSolve();
+    var I = r.elements && r.elements.BT1 ? Math.abs(r.elements.BT1.current) : 0;
+    addEvidence('wire', '回线接到右接线柱（+）：La–Lb ' + (m.ok ? m.reading.toFixed(3) : '?') + ' V，电池组 ' + (I * 1000).toFixed(1) + ' mA');
+    STATE.hint = '回线接在右接线柱（+）。';
+  }
+  kick();
+}
+function replaceBulb() {
+  if (STATE.bulbReplaced) return;
+  STATE.bulbReplaced = true;
+  STATE.steps++;
+  if (STATE.meterMode) { STATE.probeA = STATE.probeB = false; }
+  var m = readMeter();
+  addEvidence('bulb', '换新灯泡后：La–Lb 仍 ' + (m.ok ? m.reading.toFixed(3) : '?') + ' V，灯不亮');
+  STATE.hint = '换过灯泡：灯不亮。';
+  kick();
+}
+function tapBulb() {
+  STATE.steps++;
+  addEvidence('eye', '目视：灯泡玻璃完好，灯丝没发黑');
+  kick();
+}
+
+/* ---------------- 通电 ---------------- */
+function powerOn() {
+  if (STATE.powerSeq) return;
+  STATE.powerAttempts++;
+  STATE.steps++;
+  var c = buildCircuit();
+  var live = liveSolve(c);
+  var bright = live.elements && live.elements.L1 ? (live.elements.L1.brightness || 0) : 0;
+  var ev = evalCircuit(c);
+  var fixed = !!(ev.judge.pass && STATE.switchOn && bright > 0.9);
+  STATE.powerSeq = { t0: now(), fixed: fixed, bright: bright, ev: ev, live: live, settled: false };
+  STATE.lit = bright > 0.05;
+  STATE.litAt = now();
+  STATE.hint = fixed ? '通电中：灯亮，2 秒后出验收。' : '通电中：2 秒后出结果。';
+  kick();
+}
+function finishPower(seq) {
+  var ev = seq.ev, live = seq.live;
+  if (seq.fixed) {
+    var power = ev.power;
+    var damage = false;
+    var warns = live.warnings || [];
+    for (var i = 0; i < warns.length; i++) if (String(warns[i]).indexOf('lamp_overload') === 0) damage = true;
+    for (var id in (live.elements || {})) if (live.elements[id] && live.elements[id].state === 'burned') damage = true;
+    var star1 = true;
+    var star2 = (STATE.bulbReplaced ? 1 : 0) <= (L.stars.par || 0);
+    var star3 = power <= DES.power + 1e-9;
+    var stars = (star1 ? 1 : 0) + (star2 ? 1 : 0) + (star3 ? 1 : 0);
+    STATE.settle = {
+      fixed: true, power: power, design: DES.power, damage: damage,
+      allStates: ev.judge.pass, stars: stars, t0: now(),
+      feedback: feedbackFor(stars), steps: STATE.steps, attempts: STATE.powerAttempts
+    };
+    STATE.screen = 'settle';
+    STATE.hint = '';
+    STATE.lit = true;
+  } else {
+    STATE.lit = false;
+    var m = readMeter(buildCircuit());
+    var v = m.ok ? m.reading.toFixed(3) : '0.000';
+    if (!STATE.switchOn) addEvidence('power', '合闸 2 s：开关在关位，La–Lb ' + v + ' V，灯不亮');
+    else if (STATE.wire === 'plus') {
+      var I = live.elements && live.elements.BT1 ? Math.abs(live.elements.BT1.current) : 0;
+      addEvidence('power', '合闸 2 s：La–Lb ' + v + ' V，电池组 ' + (I * 1000).toFixed(1) + ' mA，灯不亮');
+    } else addEvidence('power', '合闸 2 s：La–Lb ' + v + ' V，灯不亮');
+    STATE.hint = '通电 2 秒：灯不亮。';
+    STATE.powerSeq = null;
+  }
+  kick();
+}
+function feedbackFor(stars) {
+  var out = [];
+  if (stars >= 1) out.push('亮了。比我记得的还亮一点，谢谢你跑一趟。');
+  if (stars >= 2) out.push('没乱换件，实在。');
+  if (stars >= 3) out.push('这个月电费我盯着看。');
+  return out;
+}
+function enterBench() { resetBench(); }
+function resetBench() {
+  STATE.screen = 'bench';
+  STATE.cover = 0; STATE.coverTo = 0; STATE.coverFrom = 0;
+  STATE.meterMode = false; STATE.probeA = STATE.probeB = false; STATE.meterText = '';
+  STATE.wire = null; STATE.wireMode = false; STATE.switchOn = true; STATE.bulbReplaced = false;
+  STATE.evidence = []; STATE.clock0 = now(); STATE.steps = 0; STATE.powerAttempts = 0;
+  STATE.lit = false; STATE.powerSeq = null; STATE.settle = null; STATE.hint = '台灯：不亮。底座盖板扣着。';
+  STATE.diagram = false; STATE.diagramT0 = 0; STATE.diagramSeen = false;
+  PROTECTION = PROT.createProtection();
+  kick();
+}
+
+/* ---------------- 动画循环 ---------------- */
+var rafId = 0;
+function kick() { if (!rafId) rafId = requestAnimationFrame(frame); }
+function needAnim(t) {
+  if (STATE.cover !== STATE.coverTo) return true;
+  if (STATE.powerSeq && !STATE.powerSeq.settled) return true;
+  if (STATE.screen === 'settle' && STATE.settle) return true;
+  if (STATE.meterMode) return true;
+  if (STATE.diagram && now() - STATE.diagramT0 < 240) return true;
+  if (STATE.toast && t - STATE.toastT0 < 1600) return true;
+  return false;
+}
+function frame(t) {
+  rafId = 0;
+  update(t);
+  render();
+  if (needAnim(t)) rafId = requestAnimationFrame(frame);
+}
+function update(t) {
+  // 盖板
+  if (STATE.cover !== STATE.coverTo) {
+    var k = Math.min(1, (now() - STATE.coverT0) / STATE.coverDur);
+    k = 1 - Math.pow(1 - k, 3);
+    STATE.cover = STATE.coverFrom + (STATE.coverTo - STATE.coverFrom) * k;
+    if (k >= 1) STATE.cover = STATE.coverTo;
+  }
+  // 通电 2 秒
+  var seq = STATE.powerSeq;
+  if (seq && !seq.settled) {
+    var el = now() - seq.t0;
+    if (el > 300) STATE.lit = seq.fixed;
+    if (el >= 2000) {
+      seq.settled = true;
+      finishPower(seq);
+    }
+  }
+}
+
+/* ---------------- 屏幕 ---------------- */
+function render() {
+  ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  ctx.globalAlpha = 1;
+  if (STATE.screen === 'order') { drawOrder(); return; }
+  if (STATE.screen === 'settle') { drawSettle(); return; }
+  drawBench();
+}
+
+function drawBench() {
+  HITS.length = 0;
+  ctx.drawImage(bg, 0, 0, W, H);
+  drawMachine();
+  drawTray();
+  drawSpareBulb();
+  drawMeter();
+  if (STATE.lit) {
+    var pool = P(0, 30, 0);
+    ctx.globalAlpha = .55;
+    ctx.drawImage(litPool, pool[0] - 150, pool[1] - 40, 300, 130);
+    ctx.globalAlpha = 1;
+  }
+  drawBenchHUD();
+  drawEvidence();
+  drawProbePanel();
+  drawBottomBar();
+  drawDiagramTab();
+  drawToast();
+  if (STATE.diagram) drawDiagram();
+}
+
+function drawBenchHUD() {
+  var gr = ctx.createLinearGradient(0, 0, 0, 120);
+  gr.addColorStop(0, 'rgba(6,4,3,.84)'); gr.addColorStop(1, 'rgba(6,4,3,0)');
+  ctx.fillStyle = gr; ctx.fillRect(0, 0, W, 120);
+  text('工单 01 · 402 张叔', 21, 34, 12, rgba(C.dim, .95));
+  text('台灯不亮', 21, 64, 22, C.cream, 'left', '700');
+  text('步骤 ' + STATE.steps + ' · ' + clockText(), 21, 88, 11, 'rgba(169,156,134,.8)');
+  badge();
+}
+function badge() {
+  var label = '低压 12V 安全作业';
+  ctx.font = '12px "PingFang SC","Microsoft YaHei",sans-serif';
+  var bw = Math.ceil(ctx.measureText(label).width) + 26;
+  var bx = W - 18 - bw, by = 20;
+  rr(bx, by, bw, 26, 13);
+  ctx.fillStyle = 'rgba(79,138,110,.22)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(79,138,110,.55)'; ctx.lineWidth = 1; ctx.stroke();
+  text(label, bx + bw / 2, by + 17, 12, '#a8d0bb', 'center', '700');
+  HITS.push({ id: 'badge', x: bx, y: by, w: bw, h: 26 });
+}
+
+var HITS = [];
+function hit(id, x, y, w, h) { HITS.push({ id: id, x: x, y: y, w: w, h: h }); }
+
+function drawEvidence() {
+  var list = STATE.evidence.slice(-3);
+  if (!list.length) return;
+  var x = 206, y = 104, w = 150;
+  text('线索板', x + 2, y - 6, 11, rgba(C.dim, .9), 'left', '700');
+  for (var i = 0; i < list.length; i++) {
+    var e = list[i];
+    var yy = y + i * 52;
+    rr(x, yy, w, 46, 8);
+    ctx.fillStyle = 'rgba(18,16,13,.78)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(224,192,136,.22)'; ctx.lineWidth = 1; ctx.stroke();
+    // 图标
+    ctx.beginPath(); ctx.arc(x + 16, yy + 17, 9, 0, 6.284);
+    ctx.fillStyle = iconColor(e.icon); ctx.fill();
+    text(iconGlyph(e.icon), x + 16, yy + 21, 10, '#1a1712', 'center', '700');
+    var lines = wrapText(e.text, 110);
+    for (var j = 0; j < Math.min(2, lines.length); j++) text(lines[j], x + 31, yy + 16 + j * 14, 11, '#efe6d4');
+    text(e.t, x + w - 8, yy + 40, 9, 'rgba(169,156,134,.8)', 'right');
+  }
+}
+function iconColor(ic) {
+  return ic === 'meter' ? '#a9c6e0' : ic === 'wire' ? '#d8b06a' : ic === 'bulb' ? '#e8d9a0' : ic === 'power' ? '#a8d0bb' : '#c9bda4';
+}
+function iconGlyph(ic) {
+  return ic === 'meter' ? 'V' : ic === 'wire' ? '〜' : ic === 'bulb' ? 'o' : ic === 'power' ? '⏻' : '眼';
+}
+function wrapText(s, maxW) {
+  var out = [], line = '';
+  ctx.font = '11px "PingFang SC","Microsoft YaHei",sans-serif';
+  for (var i = 0; i < s.length; i++) {
+    var ch = s[i];
+    if (ctx.measureText(line + ch).width > maxW && line) { out.push(line); line = ch; }
+    else line += ch;
+  }
+  if (line) out.push(line);
+  return out;
+}
+
+function drawProbePanel() {
+  if (!STATE.meterMode) return;
+  var x = 206, y = 272, w = 150, h = 64;
+  rr(x, y, w, h, 9);
+  ctx.fillStyle = 'rgba(12,16,14,.88)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(169,198,224,.35)'; ctx.lineWidth = 1; ctx.stroke();
+  text('直流电压档 · 量测', x + 10, y + 18, 11, 'rgba(169,198,224,.9)', 'left', '700');
+  var val = STATE.probeA && STATE.probeB ? STATE.meterText : null;
+  mono(val != null ? val : '---', x + 12, y + 42, 22, val != null ? '#d8ecff' : 'rgba(216,236,255,.35)');
+  text('V', x + w - 12, y + 44, 13, 'rgba(216,236,255,.7)', 'right', '700');
+  function dot(px, on) {
+    g.beginPath(); g.arc(px, y + 55, 3.2, 0, 6.284);
+    g.fillStyle = on ? '#9db6cf' : 'rgba(157,182,207,.16)'; g.fill();
+    g.strokeStyle = 'rgba(169,198,224,.5)'; g.lineWidth = 1; g.stroke();
+  }
+  dot(x + 12, STATE.probeA); text('La', x + 19, y + 58, 9, 'rgba(216,236,255,.85)');
+  dot(x + 50, STATE.probeB); text('Lb', x + 57, y + 58, 9, 'rgba(216,236,255,.85)');
+  text(STATE.probeA && STATE.probeB ? '读数已出' : '表笔未接满', x + w - 10, y + 58, 9, 'rgba(169,156,134,.85)', 'right');
+}
+
+function drawBottomBar() {
+  var gr = ctx.createLinearGradient(0, 650, 0, H);
+  gr.addColorStop(0, 'rgba(6,4,3,0)'); gr.addColorStop(.35, 'rgba(6,4,3,.86)'); gr.addColorStop(1, 'rgba(6,4,3,.97)');
+  ctx.fillStyle = gr; ctx.fillRect(0, 650, W, H - 650);
+  text(STATE.hint || '', 21, 700, 12, 'rgba(239,230,212,.85)');
+  // 三个小钮
+  chip('万用表', 21, 710, STATE.meterMode);
+  chip('接线', 88, 710, STATE.wireMode);
+  chip('换灯泡', 155, 710, STATE.bulbReplaced);
+  // 主按钮
+  var primary = STATE.cover < .9 ? '掀开底座盖板' : '通电验收';
+  rr(21, 762, W - 42, 42, 12);
+  var bg2 = ctx.createLinearGradient(0, 762, 0, 804);
+  bg2.addColorStop(0, '#e6d7b4'); bg2.addColorStop(1, '#cdbb93');
+  ctx.fillStyle = bg2; ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 1; ctx.stroke();
+  text(primary, W / 2, 789, 16, '#241d14', 'center', '700');
+  hit('primary', 21, 762, W - 42, 42);
+  HITS.push({ id: 'chip-meter', x: 21, y: 710, w: 62, h: 44 });
+  HITS.push({ id: 'chip-wire', x: 88, y: 710, w: 62, h: 44 });
+  HITS.push({ id: 'chip-bulb', x: 155, y: 710, w: 62, h: 44 });
+}
+function chip(label, x, y, active) {
+  rr(x, y, 62, 44, 10);
+  ctx.fillStyle = active ? 'rgba(224,192,136,.18)' : 'rgba(20,18,15,.72)'; ctx.fill();
+  ctx.strokeStyle = active ? 'rgba(224,192,136,.65)' : 'rgba(239,230,212,.22)'; ctx.lineWidth = 1; ctx.stroke();
+  text(label, x + 31, y + 27, 12, active ? '#f0dcae' : 'rgba(239,230,212,.82)', 'center', '700');
+}
+function drawToast() {
+  if (!STATE.toast) return;
+  if (now() - STATE.toastT0 > 1600) { STATE.toast = null; return; }
+  var a = Math.min(1, (now() - STATE.toastT0) / 200) * (1 - Math.max(0, (now() - STATE.toastT0 - 1200) / 400));
+  ctx.globalAlpha = a;
+  text(STATE.toast, W / 2, 636, 12, '#e8dcc0', 'center', '700');
+  ctx.globalAlpha = 1;
+}
+
+/* ---------------- 线路图附页（Canvas 叠层） ---------------- */
+function diagramTab() { return { x: W - 18 - 86, y: 52, w: 86, h: 28 }; }
+function drawDiagramTab() {
+  if (STATE.cover < .5 || STATE.diagram) return;
+  var t = diagramTab();
+  rr(t.x + 1, t.y + 2, t.w, t.h, 4);
+  ctx.fillStyle = 'rgba(0,0,0,.4)'; ctx.fill();
+  rr(t.x, t.y, t.w, t.h, 4);
+  ctx.fillStyle = '#d8c9a6'; ctx.fill();
+  ctx.strokeStyle = 'rgba(90,74,52,.5)'; ctx.lineWidth = 1; ctx.stroke();
+  // 折角，像工单里夹的一页
+  g.beginPath();
+  g.moveTo(t.x + t.w - 9, t.y); g.lineTo(t.x + t.w, t.y); g.lineTo(t.x + t.w, t.y + 9); g.closePath();
+  g.fillStyle = 'rgba(120,98,66,.35)'; g.fill();
+  text('线路图', t.x + t.w / 2 - 3, t.y + 19, 12, '#2b241c', 'center', '700');
+  HITS.push({ id: 'diagram-tab', x: t.x, y: t.y - 8, w: t.w, h: 44 });
+}
+
+function drawDiagram() {
+  var c = diagramCard();
+  var t = now() - STATE.diagramT0;
+  var a = Math.min(1, Math.max(0, t / 220));
+  ctx.globalAlpha = a;
+  // 遮罩
+  ctx.fillStyle = 'rgba(6,4,3,.68)'; ctx.fillRect(0, 0, W, H);
+  // 纸张本体（深色工单附页）
+  var lift = (1 - a) * 10;
+  ctx.save();
+  ctx.translate(0, lift);
+  rr(c.x, c.y, c.w, c.h, 8);
+  ctx.fillStyle = '#1a1712'; ctx.fill();
+  ctx.strokeStyle = 'rgba(224,192,136,.35)'; ctx.lineWidth = 1; ctx.stroke();
+  // 纸纹
+  ctx.save(); rr(c.x, c.y, c.w, c.h, 8); ctx.clip();
+  for (var i = 0; i < 22; i++) {
+    ctx.strokeStyle = 'rgba(224,192,136,' + (0.018 + (i % 3) * 0.008) + ')';
+    ctx.lineWidth = 1; ctx.beginPath();
+    ctx.moveTo(c.x, c.y + 12 + i * 25); ctx.lineTo(c.x + c.w, c.y + 8 + i * 25); ctx.stroke();
+  }
+  var gl = ctx.createRadialGradient(c.x + 60, c.y + 40, 10, c.x + 60, c.y + 40, 260);
+  gl.addColorStop(0, 'rgba(224,192,136,.07)'); gl.addColorStop(1, 'rgba(224,192,136,0)');
+  ctx.fillStyle = gl; ctx.fillRect(c.x, c.y, c.w, c.h);
+  ctx.restore();
+
+  // 抬头
+  text('工单 01 · 附页 · 402 张叔', c.x + 18, c.y + 30, 12, 'rgba(224,192,136,.8)', 'left', '700');
+  text('线路图', c.x + 16, c.y + 60, 24, '#f0e3c4', 'left', '700');
+  text('台灯 · 6V 电池组 · 拨动开关', c.x + 18, c.y + 80, 12, 'rgba(239,230,212,.62)');
+  line([c.x + 16, c.y + 92], [c.x + c.w - 16, c.y + 92], 'rgba(224,192,136,.22)', 1);
+
+  // 图板
+  var px = c.x + 14, py = c.y + 104, pw = c.w - 28, ph = 326;
+  rr(px, py, pw, ph, 6);
+  ctx.fillStyle = '#10130f'; ctx.fill();
+  ctx.strokeStyle = 'rgba(224,192,136,.28)'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.save();
+  rr(px, py, pw, ph, 6); ctx.clip();
+  drawWiringSheet(px, py, pw, ph);
+  ctx.restore();
+
+  // 说明
+  text('图上只标端点与走线，实际接线以现场为准。', c.x + 18, c.y + 450, 12, 'rgba(239,230,212,.72)');
+  text('收起后，可从工单右上角「线路图」再打开。', c.x + 18, c.y + 470, 12, 'rgba(169,156,134,.85)');
+
+  // 收起按钮
+  var bY = c.y + 482, bH = 44;
+  rr(c.x + 14, bY, c.w - 28, bH, 10);
+  ctx.fillStyle = 'rgba(224,192,136,.14)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(224,192,136,.55)'; ctx.lineWidth = 1; ctx.stroke();
+  text('收起，回现场', c.x + c.w / 2, bY + 28, 15, '#f0dcae', 'center', '700');
+  HITS.push({ id: 'diagram-close-btn', x: c.x + 14, y: bY, w: c.w - 28, h: bH });
+
+  // 关闭叉（右上）
+  var cl = diagramCloseRect();
+  g.beginPath(); g.arc(cl.x + 22, cl.y + 22, 16, 0, 6.284);
+  g.fillStyle = 'rgba(239,230,212,.08)'; g.fill();
+  g.strokeStyle = 'rgba(239,230,212,.35)'; g.lineWidth = 1; g.stroke();
+  line([cl.x + 15, cl.y + 15], [cl.x + 29, cl.y + 29], 'rgba(239,230,212,.8)', 1.6);
+  line([cl.x + 29, cl.y + 15], [cl.x + 15, cl.y + 29], 'rgba(239,230,212,.8)', 1.6);
+  HITS.push({ id: 'diagram-close-x', x: cl.x - 4, y: cl.y - 4, w: 56, h: 56 });
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+
+/* 图板：实物剖面风格的走线图，只有端点与走向 */
+function drawWiringSheet(px, py, pw, ph) {
+  var X = function (v) { return px + v; }, Y = function (v) { return py + v; };
+  // 网格
+  for (var gx = 20; gx < pw; gx += 24) line([X(gx), Y(0)], [X(gx), Y(ph)], 'rgba(224,192,136,.045)', 1);
+  for (var gy = 20; gy < ph; gy += 24) line([X(0), Y(gy)], [X(pw), Y(gy)], 'rgba(224,192,136,.045)', 1);
+  text('走线示意 · 非电气原理图', X(14), Y(18), 11, 'rgba(169,156,134,.7)', 'left', '700');
+
+  function cable(pts) {
+    g.beginPath();
+    for (var i = 0; i < pts.length; i++) {
+      var p = [X(pts[i][0]), Y(pts[i][1])];
+      if (i) g.lineTo(p[0], p[1]); else g.moveTo(p[0], p[1]);
+    }
+    g.lineJoin = 'round'; g.lineCap = 'round';
+    g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 7; g.stroke();
+    g.strokeStyle = C.copper; g.lineWidth = 4.4; g.stroke();
+    g.strokeStyle = 'rgba(255,214,160,.38)'; g.lineWidth = 1.2; g.stroke();
+  }
+  function lug(x, y) {
+    g.beginPath(); g.arc(X(x), Y(y), 4.4, 0, 6.284);
+    g.fillStyle = C.brassHi; g.fill();
+    g.strokeStyle = 'rgba(60,40,16,.8)'; g.lineWidth = 1; g.stroke();
+  }
+  function block(x0, y0, x1, y1, fill) {
+    rr(X(x0), Y(y0), x1 - x0, y1 - y0, 3);
+    ctx.fillStyle = fill || '#2f2a23'; ctx.fill();
+    ctx.strokeStyle = 'rgba(224,192,136,.42)'; ctx.lineWidth = 1; ctx.stroke();
+    line([X(x0 + 2), Y(y0 + 2)], [X(x0 + 2), Y(y1 - 2)], 'rgba(255,255,255,.08)', 2);
+    line([X(x0 + 2), Y(y1 - 2)], [X(x1 - 2), Y(y1 - 2)], 'rgba(0,0,0,.35)', 2);
+  }
+
+  // 走线
+  cable([[58, 196], [58, 88], [140, 88]]);              // 电源 + → 开关左柱
+  cable([[222, 88], [232, 88], [232, 172], [256, 172]]); // 开关右柱 → La
+  cable([[98, 196], [98, 296], [310, 296], [310, 172], [292, 172]]); // 电源 − → Lb（回线）
+
+  // 电源
+  block(44, 196, 112, 262);
+  for (var i = 1; i < 4; i++) line([X(44 + i * 17), Y(200)], [X(44 + i * 17), Y(258)], 'rgba(0,0,0,.4)', 1);
+  text('6V', X(78), Y(224), 12, '#e8dcc0', 'center', '700');
+  text('电池组', X(78), Y(243), 10, 'rgba(239,230,212,.6)', 'center');
+  text('＋', X(58), Y(188), 11, '#e8dcc0', 'center', '700');
+  text('−', X(98), Y(188), 12, '#e8dcc0', 'center', '700');
+  text('电源', X(78), Y(278), 11, 'rgba(224,192,136,.85)', 'center', '700');
+  lug(58, 196); lug(98, 196);
+
+  // 拨动开关
+  block(140, 50, 222, 88);
+  ctx.save();
+  ctx.strokeStyle = C.brassHi; ctx.lineWidth = 5; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(X(156), Y(78)); ctx.lineTo(X(206), Y(60)); ctx.stroke();
+  ctx.strokeStyle = 'rgba(80,55,20,.5)'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(X(156), Y(80)); ctx.lineTo(X(206), Y(62)); ctx.stroke();
+  ctx.restore();
+  g.beginPath(); g.arc(X(206), Y(60), 4.6, 0, 6.284); g.fillStyle = '#efe6d4'; g.fill();
+  text('S1', X(160), Y(72), 11, '#e8dcc0', 'center', '700');
+  text('拨动开关', X(181), Y(42), 11, 'rgba(224,192,136,.85)', 'center', '700');
+  lug(140, 88); lug(222, 88);
+  text('开关', X(181), Y(104), 10, 'rgba(239,230,212,.55)', 'center');
+
+  // 灯座与灯泡
+  block(246, 106, 304, 172);
+  text('灯座', X(275), Y(140), 10, 'rgba(239,230,212,.6)', 'center');
+  var bx2 = X(275), by2 = Y(96), br = 15;
+  var rg2 = g.createRadialGradient(bx2 - 5, by2 - 6, 1, bx2, by2, br);
+  rg2.addColorStop(0, 'rgba(255,246,214,.85)'); rg2.addColorStop(.65, 'rgba(240,220,170,.32)'); rg2.addColorStop(1, 'rgba(196,196,180,.10)');
+  g.beginPath(); g.arc(bx2, by2, br, 0, 6.284); g.fillStyle = rg2; g.fill();
+  g.strokeStyle = 'rgba(255,255,240,.45)'; g.lineWidth = 1; g.stroke();
+  g.beginPath(); g.moveTo(bx2 - 5, by2 + 10); g.lineTo(bx2 - 5, by2 + 20); g.lineTo(bx2 + 5, by2 + 20); g.lineTo(bx2 + 5, by2 + 10);
+  g.strokeStyle = C.brass; g.lineWidth = 3; g.stroke();
+  // 接线柱 La / Lb
+  g.beginPath(); g.arc(X(256), Y(172), 6, 0, 6.284); g.fillStyle = C.brassHi; g.fill();
+  g.strokeStyle = 'rgba(40,28,12,.85)'; g.lineWidth = 1.4; g.stroke();
+  g.beginPath(); g.arc(X(292), Y(172), 6, 0, 6.284); g.fillStyle = C.brassHi; g.fill();
+  g.strokeStyle = 'rgba(40,28,12,.85)'; g.lineWidth = 1.4; g.stroke();
+  text('La', X(256), Y(192), 12, '#f0e3c4', 'center', '700');
+  text('Lb', X(292), Y(192), 12, '#f0e3c4', 'center', '700');
+  text('接线柱', X(275), Y(212), 10, 'rgba(239,230,212,.5)', 'center');
+
+  // 线名（实物走线标注，不标断点）
+  text('进线', X(98), Y(78), 10, 'rgba(224,192,136,.7)', 'center');
+  text('回线', X(208), Y(288), 10, 'rgba(224,192,136,.7)', 'center');
+
+  // 图例
+  line([X(18), Y(314)], [X(42), Y(314)], C.copper, 3.4);
+  text('走线', X(48), Y(318), 10, 'rgba(239,230,212,.55)');
+  g.beginPath(); g.arc(X(94), Y(314), 4.4, 0, 6.284); g.fillStyle = C.brassHi; g.fill();
+  text('端点', X(102), Y(318), 10, 'rgba(239,230,212,.55)');
+}
+
+/* ---------------- 工单页 ---------------- */
+function drawOrder() {
+  ctx.drawImage(bg, 0, 0, W, H);
+  ctx.fillStyle = 'rgba(6,4,3,.62)'; ctx.fillRect(0, 0, W, H);
+  HITS.length = 0;
+  badge();
+
+  // 纸
+  var px = 18, py = 86, pw = W - 36, ph = 600;
+  ctx.save();
+  ctx.translate(px + pw / 2, py + ph / 2); ctx.rotate(-0.008); ctx.translate(-(px + pw / 2), -(py + ph / 2));
+  rr(px, py, pw, ph, 6);
+  ctx.fillStyle = 'rgba(216,201,166,.98)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(90,74,52,.4)'; ctx.lineWidth = 1; ctx.stroke();
+  // 纸纹
+  ctx.save(); rr(px, py, pw, ph, 6); ctx.clip();
+  for (var i = 0; i < 26; i++) {
+    ctx.strokeStyle = 'rgba(120,98,66,' + (0.03 + (i % 3) * 0.012) + ')';
+    ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(px, py + 14 + i * 23); ctx.lineTo(px + pw, py + 9 + i * 23); ctx.stroke();
+  }
+  ctx.restore();
+
+  // 抬头
+  text('小电工 · 作业单', px + 18, py + 30, 11, 'rgba(90,74,52,.85)', 'left', '700');
+  text('工单 01', px + pw - 18, py + 34, 20, '#8a2f1e', 'right', '700');
+  line([px + 18, py + 46], [px + pw - 18, py + 46], 'rgba(90,74,52,.35)', 1);
+
+  // 头像
+  var ax = px + 18, ay = py + 62, as = 62;
+  drawAvatar(ax, ay, as);
+  text('402 张叔', ax + as + 14, ay + 24, 19, C.ink, 'left', '700');
+  text('周六下午 · 402 室', ax + as + 14, ay + 45, 12, 'rgba(43,36,28,.68)');
+
+  // 症状
+  text('客户说', px + 18, py + 160, 12, 'rgba(138,47,30,.9)', 'left', '700');
+  var quote = '「' + L.order.complaint + '」';
+  var lines = wrapPaper(quote, pw - 48, 20);
+  for (var q = 0; q < lines.length; q++) text(lines[q], px + 22, py + 194 + q * 32, 20, C.ink, 'left', '700');
+
+  // 备注便签
+  var nx = px + 20, ny = py + 286, nw = pw - 40, nh = 96;
+  ctx.save(); ctx.translate(nx + nw / 2, ny + nh / 2); ctx.rotate(0.012); ctx.translate(-(nx + nw / 2), -(ny + nh / 2));
+  rr(nx, ny, nw, nh, 3);
+  ctx.fillStyle = 'rgba(232,214,152,.98)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(120,98,60,.25)'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = 'rgba(180,150,70,.20)'; ctx.fillRect(nx + nw / 2 - .5, ny, 1, nh);
+  text('备注', nx + 16, ny + 26, 12, 'rgba(122,90,30,.9)', 'left', '700');
+  text(L.order.note, nx + 16, ny + 54, 16, '#4a3a20', 'left', '700');
+  text('（客户看到的，不一定就是原因）', nx + 16, ny + 78, 11, 'rgba(90,74,52,.65)');
+  ctx.restore();
+
+  // 机器 / 工具
+  var infoY = py + 416;
+  text('机器', px + 18, infoY, 12, 'rgba(90,74,52,.7)', 'left', '700');
+  text('台灯 · 6V 电池组 · 拨动开关', px + 58, infoY, 14, C.ink, 'left', '700');
+  text('工具', px + 18, infoY + 28, 12, 'rgba(90,74,52,.7)', 'left', '700');
+  text('万用表 · 备件导线 · 备件灯泡', px + 58, infoY + 28, 14, C.ink, 'left', '700');
+
+  // 状态
+  var sy = py + 486;
+  rr(px + 18, sy, pw - 36, 54, 6);
+  ctx.fillStyle = 'rgba(79,138,110,.10)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(79,138,110,.35)'; ctx.lineWidth = 1; ctx.stroke();
+  text('症状已记录', px + 32, sy + 23, 13, '#315a46', 'left', '700');
+  text('读数、亮度、功率都按电路现算', px + 32, sy + 42, 11, 'rgba(49,90,70,.75)');
+
+  // 页脚
+  text('试玩版 · 只做第 1 单', px + 18, py + ph - 18, 10, 'rgba(90,74,52,.6)');
+  ctx.restore();
+
+  // 接单按钮
+  rr(21, 706, W - 42, 52, 13);
+  var bg2 = ctx.createLinearGradient(0, 706, 0, 758);
+  bg2.addColorStop(0, '#e6d7b4'); bg2.addColorStop(1, '#cdbb93');
+  ctx.fillStyle = bg2; ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 1; ctx.stroke();
+  text('接单，去 402', W / 2, 738, 17, '#241d14', 'center', '700');
+  hit('accept', 21, 706, W - 42, 52);
+  text('游戏内操作均为虚构，请勿模仿。', W / 2, 784, 10, 'rgba(169,156,134,.7)', 'center');
+}
+function wrapPaper(s, maxW, size) {
+  var out = [], line = '';
+  ctx.font = '700 ' + size + 'px "PingFang SC","Microsoft YaHei",sans-serif';
+  for (var i = 0; i < s.length; i++) {
+    var ch = s[i];
+    if (ctx.measureText(line + ch).width > maxW && line) { out.push(line); line = ch; }
+    else line += ch;
+  }
+  if (line) out.push(line);
+  return out;
+}
+function drawAvatar(x, y, s) {
+  ctx.save();
+  rr(x, y, s, s, 12); ctx.clip();
+  var bg2 = ctx.createLinearGradient(x, y, x + s, y + s);
+  bg2.addColorStop(0, '#3a2c22'); bg2.addColorStop(1, '#1d1712');
+  ctx.fillStyle = bg2; ctx.fillRect(x, y, s, s);
+  // 肩
+  ctx.fillStyle = '#4b4038';
+  ctx.beginPath(); ctx.ellipse(x + s / 2, y + s * 1.05, s * 0.44, s * 0.38, 0, 0, 6.284); ctx.fill();
+  // 头
+  ctx.fillStyle = '#c49a76';
+  ctx.beginPath(); ctx.ellipse(x + s / 2, y + s * 0.46, s * 0.21, s * 0.25, 0, 0, 6.284); ctx.fill();
+  // 头发
+  ctx.fillStyle = '#3a3029';
+  ctx.beginPath(); ctx.ellipse(x + s / 2, y + s * 0.34, s * 0.23, s * 0.16, 0, 3.14, 6.284); ctx.fill();
+  // 眼镜
+  ctx.strokeStyle = 'rgba(30,26,22,.8)'; ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.arc(x + s * 0.42, y + s * 0.46, s * 0.07, 0, 6.284); ctx.stroke();
+  ctx.beginPath(); ctx.arc(x + s * 0.58, y + s * 0.46, s * 0.07, 0, 6.284); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x + s * 0.49, y + s * 0.46); ctx.lineTo(x + s * 0.51, y + s * 0.46); ctx.stroke();
+  // 左上暖光
+  var rg = ctx.createRadialGradient(x + s * 0.2, y + s * 0.15, 1, x + s * 0.2, y + s * 0.15, s * 0.9);
+  rg.addColorStop(0, 'rgba(255,214,150,.28)'); rg.addColorStop(1, 'rgba(255,214,150,0)');
+  ctx.fillStyle = rg; ctx.fillRect(x, y, s, s);
+  ctx.restore();
+}
+
+/* ---------------- 结算页 ---------------- */
+function drawSettle() {
+  HITS.length = 0;
+  var S = STATE.settle;
+  // 背景
+  ctx.fillStyle = '#0b0908'; ctx.fillRect(0, 0, W, H);
+  // 顶部：点亮的台灯（裁剪的 2.5D 场景）
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 0, W, 306); ctx.clip();
+  ctx.drawImage(bg, 0, -250, W, H);
+  var oldOy = VIEW.oy; VIEW.oy = 342;
+  drawMachineLitVignette();
+  VIEW.oy = oldOy;
+  var fade = ctx.createLinearGradient(0, 190, 0, 306);
+  fade.addColorStop(0, 'rgba(11,9,8,0)'); fade.addColorStop(1, 'rgba(11,9,8,1)');
+  ctx.fillStyle = fade; ctx.fillRect(0, 190, W, 116);
+  ctx.restore();
+
+  badge();
+  text('验收', 21, 40, 12, 'rgba(239,230,212,.7)', 'left', '700');
+  text('灯亮了', 21, 72, 26, '#f4e9cf', 'left', '700');
+  text('台灯不亮 · 402 张叔', 21, 94, 12, 'rgba(169,156,134,.9)');
+
+  var t = now() - S.t0;
+  var rows = [
+    ['修好', '灯亮 · 保持 2 s', S.fixed],
+    ['无件损坏', S.damage ? '有件损坏' : '0 件损坏', !S.damage],
+    ['功率 ≤ 原厂', S.power.toFixed(2) + ' W ≤ ' + S.design.toFixed(2) + ' W', S.power <= S.design + 1e-9],
+    ['全档位成立', '开 / 关 2 档', !!S.allStates]
+  ];
+  var y0 = 318;
+  for (var i = 0; i < rows.length; i++) {
+    var show = t > 260 + i * 120;
+    var a = show ? Math.min(1, (t - 260 - i * 120) / 180) : 0;
+    ctx.globalAlpha = a;
+    var y = y0 + i * 40;
+    ctx.beginPath(); ctx.arc(31, y - 4, 10, 0, 6.284);
+    ctx.fillStyle = rows[i][2] ? 'rgba(79,138,110,.85)' : 'rgba(168,69,46,.85)'; ctx.fill();
+    text(rows[i][2] ? '✓' : '×', 31, y, 12, '#f6f1e2', 'center', '700', 'middle');
+    text(rows[i][0], 50, y, 14, C.cream, 'left', '700', 'middle');
+    text(rows[i][1], W - 21, y, 12, rows[i][2] ? 'rgba(168,208,187,.95)' : 'rgba(214,140,120,.95)', 'right', '', 'middle');
+    ctx.globalAlpha = 1;
+  }
+
+  // 客户反馈
+  var fbShow = t > 760;
+  if (fbShow) {
+    var fa = Math.min(1, (t - 760) / 220);
+    ctx.globalAlpha = fa;
+    rr(21, 492, W - 42, 112, 10);
+    ctx.fillStyle = 'rgba(24,20,16,.9)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(224,192,136,.18)'; ctx.lineWidth = 1; ctx.stroke();
+    drawAvatar(33, 504, 40);
+    var lines = S.feedback;
+    for (var f = 0; f < lines.length; f++) text(lines[f], 84, 516 + f * 20, 12, '#efe6d4');
+    ctx.globalAlpha = 1;
+  }
+
+  // 星级
+  var stShow = t > 1220;
+  if (stShow) {
+    ctx.globalAlpha = Math.min(1, (t - 1220) / 200);
+    drawStars(21, 628, S.stars, t - 1220);
+    text('修好', 54, 646, 10, 'rgba(169,156,134,.9)', 'center');
+    text('省料', 102, 646, 10, 'rgba(169,156,134,.9)', 'center');
+    text('省电', 150, 646, 10, 'rgba(169,156,134,.9)', 'center');
+    text('步数 ' + S.steps + ' · 通电 ' + S.attempts + ' 次', W - 21, 646, 10, 'rgba(169,156,134,.75)', 'right');
+    ctx.globalAlpha = 1;
+  }
+
+  // 按钮
+  var bShow = t > 1500;
+  if (bShow) {
+    ctx.globalAlpha = Math.min(1, (t - 1500) / 200);
+    rr(21, 690, 150, 48, 12);
+    ctx.fillStyle = 'rgba(20,18,15,.85)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(239,230,212,.3)'; ctx.lineWidth = 1; ctx.stroke();
+    text('重做这一单', 96, 720, 14, 'rgba(239,230,212,.92)', 'center', '700');
+    hit('again', 21, 690, 150, 48);
+    rr(183, 690, 171, 48, 12);
+    var bg2 = ctx.createLinearGradient(0, 690, 0, 738);
+    bg2.addColorStop(0, '#e6d7b4'); bg2.addColorStop(1, '#cdbb93');
+    ctx.fillStyle = bg2; ctx.fill();
+    text('收工', 268, 720, 15, '#241d14', 'center', '700');
+    hit('done', 183, 690, 171, 48);
+    text('游戏内操作均为虚构，请勿模仿。', W / 2, 774, 10, 'rgba(169,156,134,.66)', 'center');
+    ctx.globalAlpha = 1;
+  }
+}
+function drawMachineLitVignette() {
+  // 只画台灯（不含 HUD / 桌面细节）
+  flatShadow(BX0, BY0, BX1, BY1, BZ, .4);
+  box(BX0, BY0, 0, BX1, BY1, BZ, C.steel, { front: .72, side: .52, top: .95 });
+  drawWindow();
+  box(-7, 52, BZ, 7, 66, 152, C.steelDk, { front: .60, side: .46, top: 1 });
+  box(-12, 49, 74, 12, 69, 90, C.brass, { front: .78, side: .62, top: 1.1 });
+  drawShade();
+  drawSwitch();
+  drawPowerButton();
+  drawLooseWire();
+  drawCover();
+  if (STATE.lit) {
+    var b = P(0, 59, 151);
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(glowSprite, b[0] - 140, b[1] - 130, 280, 250);
+    ctx.restore();
+  }
+}
+function drawStars(x, y, n, t) {
+  for (var i = 0; i < 3; i++) {
+    var lit = i < n;
+    var st = 1220 + i * 220;
+    var sc = 1;
+    if (t > i * 220) sc = 1 + Math.max(0, 0.35 - (t - i * 220) / 900);
+    star(x + i * 48 + 12, y, 13 * sc, lit);
+  }
+}
+function star(cx, cy, r, lit) {
+  ctx.beginPath();
+  for (var i = 0; i < 10; i++) {
+    var ang = -Math.PI / 2 + i * Math.PI / 5;
+    var rr2 = i % 2 ? r * 0.46 : r;
+    var px = cx + Math.cos(ang) * rr2, py = cy + Math.sin(ang) * rr2;
+    if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+  }
+  ctx.closePath();
+  if (lit) { ctx.fillStyle = '#e8c46a'; ctx.fill(); ctx.strokeStyle = '#f6e0a4'; ctx.lineWidth = 1; ctx.stroke(); }
+  else { ctx.strokeStyle = 'rgba(169,156,134,.4)'; ctx.lineWidth = 1.2; ctx.stroke(); }
+}
+
+/* ---------------- 输入 ---------------- */
+function pointer(e) {
+  var r = cv.getBoundingClientRect();
+  var x = (e.clientX - r.left) / CSSS;
+  var y = (e.clientY - r.top) / CSSS;
+  onTap(x, y);
+  kick();
+}
+function inRect(x, y, r) { return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h; }
+function onTap(x, y) {
+  // 线路图附页：开着时只响应关闭，不穿透到场景
+  if (STATE.diagram) {
+    var dx = diagramCloseRect();
+    var dc = diagramCard();
+    if (x >= dx.x - 4 && x <= dx.x + dx.w + 4 && y >= dx.y - 4 && y <= dx.y + dx.h + 4) { closeDiagram(); return; }
+    if (x < dc.x || x > dc.x + dc.w || y < dc.y || y > dc.y + dc.h) { closeDiagram(); return; }
+    if (y >= dc.y + 482 && y <= dc.y + 482 + 44 && x >= dc.x + 14 && x <= dc.x + dc.w - 14) { closeDiagram(); return; }
+    return;
+  }
+  // UI 命中检查在场景拾取之前
+  for (var i = HITS.length - 1; i >= 0; i--) {
+    if (!inRect(x, y, HITS[i])) continue;
+    var id = HITS[i].id;
+    if (id === 'accept') { enterBench(); return; }
+    if (id === 'primary') { if (STATE.cover < .9) openCover(); else powerOn(); return; }
+    if (id === 'diagram-tab') { openDiagram(false); return; }
+    if (id === 'chip-meter') { toggleMeter(); return; }
+    if (id === 'chip-wire') { startWire(); return; }
+    if (id === 'chip-bulb') { replaceBulb(); return; }
+    if (id === 'again') { resetBench(); return; }
+    if (id === 'done') { STATE.screen = 'order'; STATE.done = true; return; }
+    if (id === 'badge') return;
+  }
+  if (STATE.screen !== 'bench') return;
+  if (STATE.powerSeq && !STATE.powerSeq.settled) return;
+
+  // 万用表测点
+  if (STATE.meterMode) {
+    var pp = probePoints();
+    if (Math.hypot(x - pp.La[0], y - pp.La[1]) < 20) { tapProbe('La'); return; }
+    if (STATE.cover > .9 && Math.hypot(x - pp.Lb[0], y - pp.Lb[1]) < 18) { tapProbe('Lb'); return; }
+  }
+  // 接线柱（接线模式）
+  if (STATE.wireMode) {
+    var yf = BY0 - .1;
+    var pl = P(-20, yf, 20), pr = P(20, yf, 20);
+    if (Math.hypot(x - pl[0], y - pl[1]) < 22) { connectWire('gnd'); return; }
+    if (Math.hypot(x - pr[0], y - pr[1]) < 22) { connectWire('plus'); return; }
+  }
+  // 盖板
+  if (STATE.cover < .5) {
+    var q = coverQuad();
+    var xs = q.map(function (p) { return p[0]; }), ys = q.map(function (p) { return p[1]; });
+    if (x > Math.min.apply(null, xs) - 6 && x < Math.max.apply(null, xs) + 6 && y > Math.min.apply(null, ys) - 6 && y < Math.max.apply(null, ys) + 6) { openCover(); return; }
+  }
+  // 开关
+  var sw = P(-48, 58, BZ + 7);
+  if (Math.hypot(x - sw[0], y - sw[1]) < 18) { toggleSwitch(); return; }
+  // 电源按钮
+  var pb = powerBtnPos();
+  if (Math.hypot(x - pb[0], y - pb[1]) < 18) { powerOn(); return; }
+  // 万用表本体
+  var mc = P((MET.x0 + MET.x1) / 2, (MET.y0 + MET.y1) / 2, MET.z);
+  if (x > 255 && x < 350 && y > 528 && y < 600) { toggleMeter(); return; }
+  // 备件灯泡
+  var sb = P(SPARE.x, SPARE.y, 30);
+  if (!STATE.bulbReplaced && Math.hypot(x - sb[0], y - sb[1]) < 24) { replaceBulb(); return; }
+  // 灯罩里的灯泡
+  var lb = P(0, 59, 151);
+  if (Math.hypot(x - lb[0], y - lb[1]) < 24) { tapBulb(); return; }
+}
+
+/* ---------------- 布局 ---------------- */
+function layout() {
+  var vw = window.innerWidth, vh = window.innerHeight;
+  CSSS = Math.min(vw / W, vh / H);
+  var dpr = window.devicePixelRatio || 1;
+  var bs = Math.max(1, Math.min(3, CSSS * dpr));
+  SCALE = bs;
+  cv.width = Math.round(W * bs); cv.height = Math.round(H * bs);
+  cv.style.width = Math.round(W * CSSS) + 'px';
+  cv.style.height = Math.round(H * CSSS) + 'px';
+  ctx = cv.getContext('2d', { alpha: false });
+  g = ctx;
+  buildSprites();
+  bg = bakeStatic();
+  render();
+}
+
+/* ---------------- 启动 ---------------- */
+function boot() {
+  // 设计功率与判定基准：全部现算
+  var sol = JSON.parse(JSON.stringify(L.solution));
+  DES = evalCircuit(sol);
+  if (!DES || !isFinite(DES.power)) DES = { power: 0 };
+  STATE.clock0 = now();
+
+  var q = new URLSearchParams(location.search);
+  var shot = q.get('shot');
+  if (shot) applyShot(parseInt(shot, 10));
+  layout();
+  window.addEventListener('resize', function () { layout(); });
+  cv.addEventListener('pointerdown', function (e) { e.preventDefault(); pointer(e); });
+  window.__GAME__ = {
+    state: STATE, level: L, design: DES,
+    tap: function (x, y) { onTap(x, y); render(); },
+    actions: { enterBench: enterBench, openCover: openCover, toggleMeter: toggleMeter,
+      tapProbe: tapProbe, startWire: startWire, connectWire: connectWire,
+      replaceBulb: replaceBulb, powerOn: powerOn, toggleSwitch: toggleSwitch,
+      openDiagram: openDiagram, closeDiagram: closeDiagram },
+    shot: applyShot,
+    points: function () { return { La: probePoints().La, Lb: probePoints().Lb, sw: P(-48, 58, BZ + 7), pb: powerBtnPos() }; },
+    readings: function () {
+      var c = buildCircuit();
+      var m = readMeter(c);
+      var r = liveSolve(c);
+      return { mode: 'voltage', a: 'La', b: 'Lb', reading: m.reading, display: m.reading.toFixed(4),
+        brightness: r.elements && r.elements.L1 ? r.elements.L1.brightness : 0,
+        power: r.dissipatedPower, design: DES.power };
+    }
+  };
+  kick();
+}
+function applyShot(n) {
+  if (n === 1) { STATE.screen = 'order'; STATE.fakeClock = 11000; return; }
+  STATE.screen = 'bench';
+  STATE.fakeClock = 32000;
+  STATE.clock0 = 0;
+  STATE.cover = 1; STATE.coverTo = 1;
+  addEvidence('eye', '目视：底座盖板下，接线柱回线脱开，铜芯露在外');
+  STATE.steps = 1; STATE.hint = '盖板已取下。两只接线柱，线头是脱开的。';
+  if (n === 2) {
+    STATE.diagramSeen = true;
+    STATE.diagram = true;
+    STATE.diagramT0 = now() - 1000;
+  }
+  if (n === 3) {
+    STATE.meterMode = true;
+    STATE.probeA = true; STATE.probeB = true;
+    STATE.steps = 4; STATE.hint = '读数已记录：La–Lb ' + readMeter().reading.toFixed(3) + ' V。接线柱：空着。';
+    var m = readMeter();
+    STATE.meterText = m.reading.toFixed(3);
+    addEvidence('meter', 'La–Lb 直流 ' + m.reading.toFixed(3) + ' V');
+  }
+  if (n === 4) {
+    STATE.wire = 'gnd';
+    STATE.cover = 1; STATE.coverTo = 1;
+    var c = buildCircuit();
+    var live = liveSolve(c);
+    var ev = evalCircuit(c);
+    var bright = live.elements && live.elements.L1 ? live.elements.L1.brightness : 0;
+    STATE.lit = true;
+    var stars = 1 + (0 <= (L.stars.par || 0) ? 1 : 0) + (ev.power <= DES.power + 1e-9 ? 1 : 0);
+    STATE.screen = 'settle';
+    STATE.settle = {
+      fixed: true, power: ev.power, design: DES.power, damage: false,
+      allStates: ev.judge.pass, stars: stars, t0: now() - 4000,
+      feedback: feedbackFor(stars), steps: 7, attempts: 1
+    };
+    window.__SHOT4__ = { bright: bright, power: ev.power, design: DES.power, stars: stars, judge: ev.judge.pass };
+  }
+}
+
+boot();
+})();
+</script>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', function () {
+    navigator.serviceWorker.register('./sw.js').catch(function () {});
+  });
+}
+</script>
+</body>
+</html>
