@@ -3255,6 +3255,8 @@ function badge() {
 
 var HITS = [];
 function hit(id, x, y, w, h) { HITS.push({ id: id, x: x, y: y, w: w, h: h }); }
+/* 图纸里的可点区域：图纸按 s.k 缩放绘制，命中框必须同样换算到屏幕坐标 */
+function hitSheet(id, x, y, w, h) { var s = sheetView(); HITS.push({ id: id, x: s.x + x * s.k, y: s.y + y * s.k, w: w * s.k, h: h * s.k }); }
 
 function drawEvidence() {
   var list = STATE.evidence.slice(-3);
@@ -4554,12 +4556,68 @@ function toolHint(t) {
   return '';
 }
 
+function anyRepaired() {
+  for (var k in STATE.repaired) if (STATE.repaired[k]) return true;
+  return false;
+}
+function toast(msg) { STATE.toast = msg; STATE.toastT0 = now(); }
+
+function cutTipOf(wireId) {
+  var ws = (L.sheet && L.sheet.wires) || [];
+  for (var i = 0; i < ws.length; i++) {
+    if (ws[i].id !== wireId || ws[i].visual) continue;
+    var n = ws[i].path.length, keep = Math.max(2, Math.ceil(n * 0.65));
+    return ws[i].path[n - keep];
+  }
+  return null;
+}
+function firstCutTip() {
+  for (var i = 0; i < (L.faults || []).length; i++) {
+    var f = L.faults[i];
+    if (f.op !== 'remove' || !faultActive(i)) continue;
+    var t = cutTipOf(f.element);
+    if (t) return t;
+  }
+  return null;
+}
+/* 手指点选：在半径 r 内挑最近的目标，端点优先于别的 */
+function nearestTarget(x, y, r) {
+  var best = null, bd = r * r, i, dx, dy, d;
+  var posts = (L.sheet && L.sheet.posts) || [];
+  for (i = 0; i < posts.length; i++) {
+    dx = x - SX(posts[i].x); dy = y - SY(posts[i].y); d = dx * dx + dy * dy;
+    if (d < bd) { bd = d; best = { kind: 'node', node: posts[i].node }; }
+  }
+  for (i = 0; i < (L.faults || []).length; i++) {
+    var f = L.faults[i];
+    if (f.op !== 'remove' || !faultActive(i)) continue;
+    var tp = cutTipOf(f.element);
+    if (!tp) continue;
+    dx = x - SX(tp[0]); dy = y - SY(tp[1]); d = dx * dx + dy * dy;
+    if (d < bd) { bd = d; best = { kind: 'cut', i: i }; }
+  }
+  return best;
+}
+function tapCut(fi) {
+  var f = L.faults[fi], e = f ? baseEl(f.element) : null;
+  if (!f || !e) { toast('这里没什么可接的。'); kick(); return; }
+  if (e.type !== 'wire' && e.type !== 'cord') {
+    setTool('part');
+    toast('这个件不在了，用「换件」补上。');
+    kick(); return;
+  }
+  markRepaired(fi, '把脱开的线头接回去了。');
+  toast('接好了！接着点「通电试试」。');
+  kick();
+}
+
 function markRepaired(idx, msg) {
   if (STATE.repaired[idx]) return;
   STATE.repaired[idx] = true;
   STATE.steps++;
   addEvidence('wire', msg || '已修复');
   STATE.hint = msg || '已修复。';
+  toast(msg || '已修复。');
 }
 
 function applyWire(a, b) {
@@ -4573,11 +4631,13 @@ function applyWire(a, b) {
     if ((e.type === 'wire' || e.type === 'cord') &&
       ((e.a === a && e.b === b) || (e.a === b && e.b === a))) {
       markRepaired(i, '接回原线：' + a + ' — ' + b);
+      toast('接好了！接着点「通电试试」。');
       STATE.wireFrom = null;
       kick(); return;
     }
   }
   STATE.newWires.push({ a: a, b: b });
+  toast('接了一根线：' + a + ' — ' + b);
   STATE.steps++;
   addEvidence('wire', '临时接线：' + a + ' — ' + b);
   STATE.hint = '接了一根线：' + a + ' — ' + b + '。';
@@ -4586,6 +4646,12 @@ function applyWire(a, b) {
 }
 
 function tapNode(node) {
+  if (!STATE.tool) {
+    setTool('wire');
+    STATE.wireFrom = node;
+    toast('接线：从 ' + node + ' 出发，再点一个端点。');
+    kick(); return;
+  }
   if (STATE.tool === 'wire') {
     if (!STATE.wireFrom) { STATE.wireFrom = node; STATE.hint = '从 ' + node + ' 出发，再点另一个端点。'; }
     else if (STATE.wireFrom === node) { STATE.wireFrom = null; STATE.hint = '取消了。'; }
@@ -4630,10 +4696,13 @@ function tapPart(id) {
   if (fi >= 0 && faultActive(fi)) {
     var f = L.faults[fi];
     var msg = { remove: '这个件不在了', set: '参数不对', swap: '装反了', age: '老化／接触不良', blow: '已经烧断' }[f.op] || '有问题';
-    STATE.hint = id + '：' + msg + '。用「换件」处理。';
+    STATE.hint = id + '：' + msg + '。已切到「换件」，再点它一下就能换好。';
+    setTool('part');
+    toast('这个件' + msg + '，再点一下换好');
     kick(); return;
   }
   STATE.hint = id + ' 看着是好的。';
+  toast(id + ' 看着是好的。');
   kick();
 }
 
@@ -4641,7 +4710,9 @@ function tapStray(fi) {
   if (STATE.tool === 'pull') {
     markRepaired(fi, '拔掉了多余的线。');
   } else {
-    STATE.hint = '这根线是多余的，用「拔线」处理。';
+    STATE.hint = '这根线是多余的。已切到「拔线」，再点它一下就能拔掉。';
+    setTool('pull');
+    toast('这根线是多余的，再点一下拔掉');
   }
   kick();
 }
@@ -4683,6 +4754,7 @@ function finishBenchPower(seq) {
   } else {
     addEvidence('power', '合闸 2 s：' + failReason(j));
     STATE.hint = '没通过：' + failReason(j);
+    toast('没通过：' + failReason(j));
     STATE.powerSeq = null;
   }
   kick();
@@ -4699,7 +4771,7 @@ function selectJob(i) {
     STATE.repaired = rsm.repaired || {};
     STATE.newWires = rsm.newWires || [];
     STATE.switches = rsm.switches || {};
-    STATE.tool = null; STATE.wireFrom = null;
+    STATE.tool = 'wire'; STATE.wireFrom = null;
     STATE.probeA = STATE.probeB = null; STATE.meterText = '';
     STATE.evidence = rsm.evidence || [];
     STATE.steps = rsm.steps || 0; STATE.powerAttempts = rsm.powerAttempts || 0;
@@ -4744,7 +4816,9 @@ function selectJob(i) {
 function enterDiagram() {
   STATE.screen = 'bench';
   STATE.diagram = true; STATE.diagramT0 = now();
-  STATE.hint = '盖板已取下：接线图就是工作台。' + (L.toolsText || '');
+  STATE.tool = 'wire'; STATE.wireFrom = null;
+  STATE.hint = '先修最明显的：点线上的红圈线头就能接回去。' + (L.toolsText || '');
+  if (!anyRepaired() && firstCutTip()) toast('点红圈的那个线头，就能接回去。');
   STATE.clock0 = now();
   kick();
 }
@@ -5066,7 +5140,16 @@ function drawSheetV5(px, py, pw, ph, live, showLive) {
       for (var q = 0; q < L.faults.length; q++) if (L.faults[q].op === 'remove' && L.faults[q].element === w.id) fi = q;
       missing = fi >= 0 && faultActive(fi);
     }
-    if (missing) drawCableCut(X, Y, w.path);
+    if (missing) {
+      var tip = drawCableCut(X, Y, w.path);
+      if (tip) {
+        hitSheet('cut:' + fi, tip[0] - 26, tip[1] - 26, 52, 52);
+        var ph3 = (now() % 1400) / 1400;
+        g.beginPath(); g.arc(X(tip[0]), Y(tip[1]), 13 + ph3 * 11, 0, 6.284);
+        g.strokeStyle = 'rgba(230,140,55,' + (0.9 - ph3 * 0.7).toFixed(3) + ')';
+        g.lineWidth = 2.4; g.stroke();
+      }
+    }
     else drawCable(X, Y, w.path, w.visual ? 'rgba(184,115,51,.82)' : C.copper);
   }
   // 玩家临时接的线
@@ -5093,7 +5176,7 @@ function drawSheetV5(px, py, pw, ph, live, showLive) {
     text('多余', X(mid[0]), Y(mid[1]) - 7, 9, 'rgba(206,86,44,.95)', 'center', '700');
     var xs = pp.map(function (p) { return p[0]; }), ys = pp.map(function (p) { return p[1]; });
     var mx = Math.min.apply(null, xs), my = Math.min.apply(null, ys);
-    HITS.push({ id: 'stray:' + i, x: X(mx) - 14, y: Y(my) - 14, w: (Math.max.apply(null, xs) - mx) + 28, h: (Math.max.apply(null, ys) - my) + 28 });
+    hitSheet('stray:' + i, mx - 14, my - 14, (Math.max.apply(null, xs) - mx) + 28, (Math.max.apply(null, ys) - my) + 28);
   }
 
   // 端点
@@ -5109,7 +5192,7 @@ function drawSheetV5(px, py, pw, ph, live, showLive) {
       if (Math.abs(qq.y - p.y) < 10 && Math.abs(qq.x - p.x) < 34) lx = p.x + (p.x <= qq.x ? -9 : 9);
     }
     text(p.label, X(lx), Y(p.y + 18), 10, '#4A3A2C', 'center', '700');
-    HITS.push({ id: 'node:' + p.node, x: X(p.x) - 17, y: Y(p.y) - 17, w: 34, h: 34 });
+    hitSheet('node:' + p.node, p.x - 22, p.y - 22, 44, 44);
   }
 
   // 图例
@@ -5143,6 +5226,7 @@ function drawCableCut(X, Y, path) {
   g.beginPath(); g.arc(X(tip[0]), Y(tip[1]), 3.2, 0, 6.284); g.fillStyle = '#f2c384'; g.fill();
   g.beginPath(); g.arc(X(tip[0]), Y(tip[1]), 6.5, 0, 6.284); g.strokeStyle = 'rgba(232,150,110,.7)'; g.lineWidth = 1; g.stroke();
   text('线头脱开', X(tip[0]) - 6, Y(tip[1]) + 30, 9, 'rgba(206,86,44,.95)', 'right', '700');
+  return tip;
 }
 
 var BLOCK_TINT = {
@@ -5178,7 +5262,7 @@ function drawPartV5(p, X, Y, live, showLive) {
     text(p.label, X(p.x + p.w / 2), Y(p.y + 28), 12, '#4A3A2C', 'center', '700');
     text(p.sub, X(p.x + p.w / 2), Y(p.y + 46), 9, 'rgba(74,58,44,.6)', 'center');
     if (broken) text('老化', X(p.x + p.w / 2), Y(p.y + p.h - 8), 9, 'rgba(206,86,44,.95)', 'center', '700');
-    HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
+    hitSheet('part:' + p.id, p.x, p.y, p.w, p.h);
     return;
   }
 
@@ -5193,7 +5277,7 @@ function drawPartV5(p, X, Y, live, showLive) {
     text(p.label, X(p.x + p.w / 2), Y(p.y + 18), 11, '#4A3A2C', 'center', '700');
     text(closed ? '闭合' : '断开', X(p.x + p.w / 2), Y(p.y + p.h - 10), 9, closed ? 'rgba(45,130,96,.95)' : 'rgba(198,86,58,.95)', 'center', '700');
     if (broken) { text('锈', X(p.x + p.w - 12), Y(p.y + 16), 9, 'rgba(206,86,44,.95)', 'center', '700'); }
-    HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
+    hitSheet('part:' + p.id, p.x, p.y, p.w, p.h);
     return;
   }
 
@@ -5222,7 +5306,7 @@ function drawPartV5(p, X, Y, live, showLive) {
       g.strokeStyle = C.brass; g.lineWidth = 3; g.stroke();
     }
     text(p.label, X(p.x + p.w / 2), Y(p.y + p.h - 12), 10, 'rgba(74,58,44,.6)', 'center');
-    HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
+    hitSheet('part:' + p.id, p.x, p.y, p.w, p.h);
     return;
   }
 
@@ -5239,7 +5323,7 @@ function drawPartV5(p, X, Y, live, showLive) {
     }
     g.beginPath(); g.arc(mx, my, 4, 0, 6.284); g.fillStyle = C.brassHi; g.fill();
     text(p.label, X(p.x + p.w / 2), Y(p.y + p.h - 12), 10, 'rgba(74,58,44,.6)', 'center');
-    HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
+    hitSheet('part:' + p.id, p.x, p.y, p.w, p.h);
     return;
   }
 
@@ -5255,7 +5339,7 @@ function drawPartV5(p, X, Y, live, showLive) {
     g.strokeStyle = broken ? 'rgba(232,150,110,.9)' : 'rgba(120,90,50,.8)'; g.lineWidth = 1.6; g.stroke();
     text(p.label, X(p.x + p.w / 2), Y(p.y + 14), 10, '#4A3A2C', 'center', '700');
     text(broken ? '已熔断' : p.sub, X(p.x + p.w / 2), Y(p.y + p.h - 5), 8, broken ? 'rgba(206,86,44,.95)' : 'rgba(74,58,44,.5)', 'center');
-    HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
+    hitSheet('part:' + p.id, p.x, p.y, p.w, p.h);
     return;
   }
 
@@ -5271,7 +5355,7 @@ function drawPartV5(p, X, Y, live, showLive) {
     }
     text(p.label, X(p.x + p.w / 2), Y(p.y + 13), 9, '#4A3A2C', 'center', '700');
     text(p.sub, X(p.x + p.w / 2), Y(p.y + p.h - 4), 8, 'rgba(74,58,44,.5)', 'center');
-    HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
+    hitSheet('part:' + p.id, p.x, p.y, p.w, p.h);
     return;
   }
 
@@ -5294,7 +5378,7 @@ function drawPartV5(p, X, Y, live, showLive) {
       rr(dx - 54, dy - 6, 30, 16, 5); g.fillStyle = 'rgba(255,255,255,.92)'; g.fill();
       text('反接', dx - 39, dy + 6, 9, 'rgba(206,86,44,.95)', 'center', '700');
     }
-    HITS.push({ id: 'part:' + p.id, x: dx - 18, y: dy - 16, w: 36, h: 52 });
+    hitSheet('part:' + p.id, (p.dome ? p.dome[0] : p.x + p.w / 2) - 18, (p.dome ? p.dome[1] : p.y + p.h / 2) - 16, 36, 52);
     return;
   }
 
@@ -5304,7 +5388,7 @@ function drawPartV5(p, X, Y, live, showLive) {
     g.beginPath(); g.arc(bx2, by2, 12, 0, 6.284); g.fillStyle = '#FFE7C8'; g.fill();
     g.strokeStyle = 'rgba(230,140,55,.6)'; g.lineWidth = 1.5; g.stroke();
     text(p.label, X(p.x + p.w / 2), Y(p.y + p.h - 6), 9, 'rgba(74,58,44,.6)', 'center');
-    HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
+    hitSheet('part:' + p.id, p.x, p.y, p.w, p.h);
     return;
   }
 
@@ -5312,7 +5396,7 @@ function drawPartV5(p, X, Y, live, showLive) {
   // 兜底
   blockV5(X, Y, p, '#FFF4E4');
   text(p.label || p.id, X(p.x + p.w / 2), Y(p.y + p.h / 2 + 4), 10, '#4A3A2C', 'center');
-  HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
+  hitSheet('part:' + p.id, p.x, p.y, p.w, p.h);
 }
 
 function drawSheetOverlayV5(live, showLive) {
@@ -5485,6 +5569,13 @@ function onTap(x, y) {
   }
   if (STATE.screen !== 'bench') return;
   if (STATE.powerSeq && !STATE.powerSeq.settled) return;
+
+  // 手指点选比矩形框容错：先看 26 单位内最近的端点或线头
+  var near = nearestTarget(x, y, 26);
+  if (near) {
+    if (near.kind === 'cut') tapCut(near.i); else tapNode(near.node);
+    return;
+  }
 
   for (i = HITS.length - 1; i >= 0; i--) {
     if (!inRect(x, y, HITS[i])) continue;
