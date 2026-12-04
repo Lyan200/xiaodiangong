@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0b0908">
+<meta name="theme-color" content="#FFF3DF">
 <meta name="description" content="上门修电器，拆机接线，修好 200 台。">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -16,7 +16,7 @@
 <style>
 html, body {
   margin: 0; padding: 0; width: 100%; height: 100%;
-  background: #0b0908; overflow: hidden;
+  background: #FFF3DF; overflow: hidden;
   -webkit-user-select: none; user-select: none;
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
@@ -3239,7 +3239,7 @@ function drawBenchHUD() {
   text('工单 01 · 402 张叔', 21, 34, 12, rgba(C.dim, .95));
   text('台灯不亮', 21, 64, 22, C.cream, 'left', '700');
   text('步骤 ' + STATE.steps + ' · ' + clockText(), 21, 88, 11, 'rgba(169,156,134,.8)');
-  badge();
+  drawMascot(W - 64, 4, 46, (STATE.hint && STATE.hint.indexOf('没通过') === 0) ? 'sad' : 'happy');
 }
 function badge() {
   var label = '低压 12V 安全作业';
@@ -3247,9 +3247,9 @@ function badge() {
   var bw = Math.ceil(ctx.measureText(label).width) + 26;
   var bx = W - 18 - bw, by = 20;
   rr(bx, by, bw, 26, 13);
-  ctx.fillStyle = 'rgba(79,138,110,.22)'; ctx.fill();
-  ctx.strokeStyle = 'rgba(79,138,110,.55)'; ctx.lineWidth = 1; ctx.stroke();
-  text(label, bx + bw / 2, by + 17, 12, '#a8d0bb', 'center', '700');
+  ctx.fillStyle = 'rgba(111,191,158,.26)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(52,132,102,.45)'; ctx.lineWidth = 1; ctx.stroke();
+  text(label, bx + bw / 2, by + 17, 12, '#2F7A5C', 'center', '700');
   HITS.push({ id: 'badge', x: bx, y: by, w: bw, h: 26 });
 }
 
@@ -3347,16 +3347,18 @@ function drawToast() {
   if (now() - STATE.toastT0 > 1600) { STATE.toast = null; return; }
   var a = Math.min(1, (now() - STATE.toastT0) / 200) * (1 - Math.max(0, (now() - STATE.toastT0 - 1200) / 400));
   ctx.globalAlpha = a;
-  text(STATE.toast, W / 2, 686, 12, '#e8dcc0', 'center', '700');
+  ctx.font = '700 12px "PingFang SC","Microsoft YaHei",sans-serif';
+  var tw2 = ctx.measureText(STATE.toast).width + 28;
+  rr(W / 2 - tw2 / 2, 668, tw2, 28, 14);
+  ctx.fillStyle = 'rgba(70,52,36,.94)'; ctx.fill();
+  text(STATE.toast, W / 2, 686, 12, '#FFF3DF', 'center', '700');
   ctx.globalAlpha = 1;
 }
 
 /* ---------------- 图纸工作面（直接在图上修） ---------------- */
 function drawBoard() {
   HITS.length = 0;
-  ctx.fillStyle = '#0b0908'; ctx.fillRect(0, 0, W, H);
-  ctx.globalAlpha = .2; ctx.drawImage(bg, 0, 0, W, H); ctx.globalAlpha = 1;
-  ctx.fillStyle = 'rgba(6,4,3,.76)'; ctx.fillRect(0, 0, W, H);
+  drawCuteBg();
 
   drawBenchHUD();
 
@@ -3457,19 +3459,19 @@ function drawMeterOnPaper() {
 function drawEvidenceStrip() {
   var list = STATE.evidence.slice(-2);
   if (!list.length) return;
-  text('线索板', 17, 601, 10, 'rgba(169,156,134,.9)', 'left', '700');
+  text('线索板', 17, 601, 10, 'rgba(138,116,94,.95)', 'left', '700');
   for (var i = 0; i < list.length; i++) {
     var e = list[i], y = 608 + i * 30;
     rr(16, y, 343, 26, 7);
-    ctx.fillStyle = 'rgba(18,16,13,.86)'; ctx.fill();
-    ctx.strokeStyle = 'rgba(224,192,136,.18)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(230,140,55,.22)'; ctx.lineWidth = 1; ctx.stroke();
     ctx.beginPath(); ctx.arc(29, y + 13, 7.5, 0, 6.284); ctx.fillStyle = iconColor(e.icon); ctx.fill();
     text(iconGlyph(e.icon), 29, y + 16, 8, '#1a1712', 'center', '700');
     var ls = wrapText(e.text, 262);
     var t1 = ls[0] || '';
     if (ls.length > 1) t1 = t1.slice(0, Math.max(0, t1.length - 1)) + '…';
-    text(t1, 42, y + 17.5, 11, '#efe6d4');
-    text(e.t, 352, y + 17.5, 9, 'rgba(169,156,134,.7)', 'right');
+    text(t1, 42, y + 17.5, 11, '#4A3A2C');
+    text(e.t, 352, y + 17.5, 9, 'rgba(138,116,94,.75)', 'right');
   }
 }
 
@@ -3674,28 +3676,29 @@ function wrapPaper(s, maxW, size) {
 }
 function drawAvatar(x, y, s) {
   ctx.save();
-  rr(x, y, s, s, 12); ctx.clip();
+  rr(x, y, s, s, s * 0.32); ctx.clip();
   var bg2 = ctx.createLinearGradient(x, y, x + s, y + s);
-  bg2.addColorStop(0, '#3a2c22'); bg2.addColorStop(1, '#1d1712');
+  bg2.addColorStop(0, '#FFE9C9'); bg2.addColorStop(1, '#FFD3A8');
   ctx.fillStyle = bg2; ctx.fillRect(x, y, s, s);
-  // 肩
-  ctx.fillStyle = '#4b4038';
-  ctx.beginPath(); ctx.ellipse(x + s / 2, y + s * 1.05, s * 0.44, s * 0.38, 0, 0, 6.284); ctx.fill();
-  // 头
-  ctx.fillStyle = '#c49a76';
-  ctx.beginPath(); ctx.ellipse(x + s / 2, y + s * 0.46, s * 0.21, s * 0.25, 0, 0, 6.284); ctx.fill();
-  // 头发
-  ctx.fillStyle = '#3a3029';
-  ctx.beginPath(); ctx.ellipse(x + s / 2, y + s * 0.34, s * 0.23, s * 0.16, 0, 3.14, 6.284); ctx.fill();
-  // 眼镜
-  ctx.strokeStyle = 'rgba(30,26,22,.8)'; ctx.lineWidth = 1.2;
-  ctx.beginPath(); ctx.arc(x + s * 0.42, y + s * 0.46, s * 0.07, 0, 6.284); ctx.stroke();
-  ctx.beginPath(); ctx.arc(x + s * 0.58, y + s * 0.46, s * 0.07, 0, 6.284); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(x + s * 0.49, y + s * 0.46); ctx.lineTo(x + s * 0.51, y + s * 0.46); ctx.stroke();
-  // 左上暖光
-  var rg = ctx.createRadialGradient(x + s * 0.2, y + s * 0.15, 1, x + s * 0.2, y + s * 0.15, s * 0.9);
-  rg.addColorStop(0, 'rgba(255,214,150,.28)'); rg.addColorStop(1, 'rgba(255,214,150,0)');
-  ctx.fillStyle = rg; ctx.fillRect(x, y, s, s);
+  ctx.fillStyle = '#6B4A32';
+  ctx.beginPath(); ctx.ellipse(x + s / 2, y + s * 0.5, s * 0.4, s * 0.42, 0, Math.PI, 6.284); ctx.fill();
+  ctx.fillStyle = '#FFE1C4';
+  ctx.beginPath(); ctx.ellipse(x + s / 2, y + s * 0.58, s * 0.32, s * 0.34, 0, 0, 6.284); ctx.fill();
+  ctx.fillStyle = '#6B4A32';
+  ctx.beginPath(); ctx.ellipse(x + s / 2, y + s * 0.36, s * 0.34, s * 0.17, 0, 0, 6.284); ctx.fill();
+  ctx.fillStyle = '#4A3320';
+  ctx.beginPath(); ctx.arc(x + s * 0.4, y + s * 0.57, s * 0.038, 0, 6.284); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + s * 0.6, y + s * 0.57, s * 0.038, 0, 6.284); ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath(); ctx.arc(x + s * 0.412, y + s * 0.555, s * 0.014, 0, 6.284); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + s * 0.612, y + s * 0.555, s * 0.014, 0, 6.284); ctx.fill();
+  ctx.fillStyle = 'rgba(255,150,120,.38)';
+  ctx.beginPath(); ctx.arc(x + s * 0.29, y + s * 0.66, s * 0.055, 0, 6.284); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + s * 0.71, y + s * 0.66, s * 0.055, 0, 6.284); ctx.fill();
+  ctx.strokeStyle = '#8A5A3A'; ctx.lineWidth = Math.max(1, s * 0.024); ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(x + s / 2, y + s * 0.65, s * 0.07, Math.PI * 0.18, Math.PI * 0.82); ctx.stroke();
+  ctx.fillStyle = '#9FD3C0';
+  ctx.beginPath(); ctx.ellipse(x + s / 2, y + s * 1.12, s * 0.42, s * 0.3, 0, 0, 6.284); ctx.fill();
   ctx.restore();
 }
 
@@ -3718,6 +3721,7 @@ function drawSettle() {
   ctx.restore();
 
   badge();
+  drawMascot(296, 24, 58, 'happy');
   text('验收', 21, 40, 12, 'rgba(239,230,212,.7)', 'left', '700');
   text('灯亮了', 21, 72, 26, '#f4e9cf', 'left', '700');
   text('台灯不亮 · 402 张叔', 21, 94, 12, 'rgba(169,156,134,.9)');
@@ -4013,7 +4017,7 @@ function applyShot(n) {
 }
 
 /* =====================================================================
-   v5.1 · 工单簿 + 通用接线图工作面（工作面可回工单簿，进度保留）
+   v6 · 可爱风：奶油色底、吉祥物小电、柔和控件（面向 13+）
    掀开盖板后，接线图就是工作台；接线、换件、拔线、万用表、通电全在图上。
    ===================================================================== */
 var PROGRESS_KEY = 'xdg.progress.v5';
@@ -4802,51 +4806,127 @@ function liveEls() {
   return r.elements || {};
 }
 
+
+/* ---------------- 可爱风：底色与吉祥物 ---------------- */
+var bgCute = null;
+function drawCuteBg() {
+  if (!bgCute) {
+    bgCute = document.createElement('canvas');
+    bgCute.width = W; bgCute.height = H;
+    var b = bgCute.getContext('2d');
+    var gr = b.createLinearGradient(0, 0, 0, H);
+    gr.addColorStop(0, '#FFFBF2'); gr.addColorStop(.5, '#FFF3E0'); gr.addColorStop(1, '#FFE6C4');
+    b.fillStyle = gr; b.fillRect(0, 0, W, H);
+    function cloud(cx, cy, r, a) {
+      b.fillStyle = 'rgba(255,255,255,' + a + ')';
+      b.beginPath();
+      b.arc(cx, cy, r, 0, 6.284);
+      b.arc(cx + r * .92, cy + r * .16, r * .74, 0, 6.284);
+      b.arc(cx - r * .92, cy + r * .2, r * .62, 0, 6.284);
+      b.fill();
+    }
+    cloud(64, 108, 30, .9); cloud(310, 176, 24, .8); cloud(96, 596, 34, .55); cloud(326, 700, 26, .55);
+    for (var i = 0; i < 46; i++) {
+      var x = (i * 97 + 23) % W, y = (i * 211 + 41) % H;
+      b.fillStyle = i % 3 ? 'rgba(255,186,110,.36)' : 'rgba(126,206,178,.34)';
+      b.beginPath(); b.arc(x, y, 1.6 + (i % 3) * 1.1, 0, 6.284); b.fill();
+    }
+  }
+  ctx.drawImage(bgCute, 0, 0);
+}
+
+function drawMascot(x, y, s, mood) {
+  ctx.save();
+  ctx.translate(x, y);
+  // 光晕
+  var gl = ctx.createRadialGradient(s * .5, s * .44, 1, s * .5, s * .44, s * .9);
+  gl.addColorStop(0, 'rgba(255,214,132,.55)'); gl.addColorStop(1, 'rgba(255,214,132,0)');
+  ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(s * .5, s * .44, s * .9, 0, 6.284); ctx.fill();
+  // 小手
+  ctx.strokeStyle = '#B4763C'; ctx.lineWidth = Math.max(1.4, s * .045); ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(s * .2, s * .6); ctx.lineTo(s * .06, s * .72); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(s * .8, s * .6); ctx.lineTo(s * .94, s * .72); ctx.stroke();
+  // 灯泡玻璃
+  ctx.beginPath(); ctx.arc(s * .5, s * .44, s * .32, 0, 6.284);
+  var gg = ctx.createRadialGradient(s * .4, s * .32, 1, s * .5, s * .44, s * .38);
+  gg.addColorStop(0, '#FFF7D6'); gg.addColorStop(.7, '#FFD98A'); gg.addColorStop(1, '#F5B855');
+  ctx.fillStyle = gg; ctx.fill();
+  ctx.strokeStyle = '#C98A3E'; ctx.lineWidth = Math.max(1.2, s * .035); ctx.stroke();
+  // 灯座
+  ctx.fillStyle = '#C9A87A';
+  ctx.beginPath(); ctx.moveTo(s * .34, s * .72); ctx.lineTo(s * .66, s * .72); ctx.lineTo(s * .62, s * .92); ctx.lineTo(s * .38, s * .92); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#A87F4F'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(s * .36, s * .78); ctx.lineTo(s * .64, s * .78); ctx.moveTo(s * .37, s * .84); ctx.lineTo(s * .63, s * .84); ctx.stroke();
+  // 脸
+  var ex = s * .07, ey = s * .42;
+  ctx.fillStyle = '#5B4028';
+  ctx.beginPath(); ctx.arc(s * .4, ey, Math.max(2.0, s * .058), 0, 6.284); ctx.fill();
+  ctx.beginPath(); ctx.arc(s * .6, ey, Math.max(2.0, s * .058), 0, 6.284); ctx.fill();
+  // 腮红
+  ctx.fillStyle = 'rgba(255,140,110,.45)';
+  ctx.beginPath(); ctx.arc(s * .3, s * .52, s * .06, 0, 6.284); ctx.fill();
+  ctx.beginPath(); ctx.arc(s * .7, s * .52, s * .06, 0, 6.284); ctx.fill();
+  // 嘴
+  ctx.strokeStyle = '#5B4028'; ctx.lineWidth = Math.max(1.2, s * .035);
+  ctx.beginPath();
+  if (mood === 'sad') { ctx.arc(s * .5, s * .6, s * .08, Math.PI * 1.15, Math.PI * 1.85); }
+  else { ctx.arc(s * .5, s * .5, s * .1, Math.PI * .18, Math.PI * .82); }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawBubble(txt, x, y, w) {
+  var h = 26;
+  rr(x, y, w, h, 13);
+  ctx.fillStyle = 'rgba(255,255,255,.96)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(214,150,86,.55)'; ctx.lineWidth = 1; ctx.stroke();
+  text(txt, x + w / 2, y + 17.5, 11, '#8A5A2C', 'center', '700');
+}
+
 /* ---------------- 工单簿 ---------------- */
 function drawList() {
   HITS.length = 0;
-  ctx.fillStyle = '#0b0908'; ctx.fillRect(0, 0, W, H);
-  ctx.globalAlpha = .22; ctx.drawImage(bg, 0, 0, W, H); ctx.globalAlpha = 1;
-  ctx.fillStyle = 'rgba(6,4,3,.78)'; ctx.fillRect(0, 0, W, H);
+  drawCuteBg();
 
-  text('小电工', 21, 46, 26, '#f4e9cf', 'left', '700');
-  text('工单簿 · 第一段 · 小东西', 21, 70, 12, 'rgba(169,156,134,.9)');
+  text('小电工', 21, 46, 26, '#4A3A2C', 'left', '700');
+  text('工单簿 · 第一段 · 小东西', 21, 70, 12, 'rgba(138,116,94,.9)');
 
   var tot = 0, done = 0;
   for (var i = 0; i < JOBS.length; i++) { var s = PROGRESS[JOBS[i].id] || 0; tot += s; if (s > 0) done++; }
-  text('修好 ' + done + ' / ' + JOBS.length + ' 单 · ' + tot + ' 星', W - 21, 70, 11, 'rgba(224,192,136,.85)', 'right', '700');
+  text('修好 ' + done + ' / ' + JOBS.length + ' 单 · ' + tot + ' 星', W - 21, 70, 11, 'rgba(230,140,55,.85)', 'right', '700');
 
   for (var j = 0; j < JOBS.length; j++) {
     var job = JOBS[j];
     var y = 92 + j * 54;
     var unlocked = j === 0 || (PROGRESS[JOBS[j - 1].id] || 0) > 0;
     rr(16, y, W - 32, 48, 9);
-    ctx.fillStyle = unlocked ? 'rgba(24,20,16,.9)' : 'rgba(18,16,14,.72)'; ctx.fill();
-    ctx.strokeStyle = unlocked ? 'rgba(224,192,136,.26)' : 'rgba(239,230,212,.1)'; ctx.lineWidth = 1; ctx.stroke();
-    text((job.no < 10 ? '0' : '') + job.no, 32, y + 30, 15, unlocked ? '#e0c088' : 'rgba(169,156,134,.45)', 'left', '700');
-    text(job.title, 64, y + 21, 14, unlocked ? '#efe6d4' : 'rgba(239,230,212,.5)', 'left', '700');
-    text(job.customer + ' · ' + job.room, 64, y + 38, 10, unlocked ? 'rgba(169,156,134,.9)' : 'rgba(169,156,134,.45)');
+    ctx.fillStyle = unlocked ? 'rgba(255,255,255,.96)' : 'rgba(255,255,255,.5)'; ctx.fill();
+    ctx.strokeStyle = unlocked ? 'rgba(230,140,55,.38)' : 'rgba(200,170,130,.28)'; ctx.lineWidth = 1; ctx.stroke();
+    text((job.no < 10 ? '0' : '') + job.no, 30, y + 31, 14, unlocked ? '#E07A2C' : 'rgba(138,116,94,.45)', 'left', '700');
+    if (unlocked) drawAvatar(58, y + 9, 30);
+    text(job.title, unlocked ? 96 : 58, y + 21, 14, unlocked ? '#4A3A2C' : 'rgba(74,58,44,.5)', 'left', '700');
+    text(job.customer + ' · ' + job.room, unlocked ? 96 : 58, y + 38, 10, unlocked ? 'rgba(138,116,94,.9)' : 'rgba(138,116,94,.45)');
     var st = PROGRESS[job.id] || 0;
     for (var q = 0; q < 3; q++) star(276 + q * 16, y + 22, 6.5, q < st);
-    if (!unlocked) text('未解锁', W - 26, y + 38, 9, 'rgba(169,156,134,.55)', 'right');
+    if (!unlocked) text('未解锁', W - 26, y + 38, 9, 'rgba(138,116,94,.55)', 'right');
     if (unlocked) HITS.push({ id: 'job:' + j, x: 16, y: y, w: W - 32, h: 48 });
   }
-  text('低压 12V 安全作业 · 游戏内操作均为虚构', W / 2, 720, 10, 'rgba(169,156,134,.55)', 'center');
+  drawMascot(24, 644, 54, 'happy');
+  drawBubble('我是小电！今天修哪一台？', 88, 660, 236);
+  text('低压 12V 安全作业 · 游戏内操作均为虚构', W / 2, 724, 9, 'rgba(110,90,72,.72)', 'center');
 }
 
 /* ---------------- 工单页 ---------------- */
 function drawOrderV5() {
   HITS.length = 0;
-  ctx.fillStyle = '#0b0908'; ctx.fillRect(0, 0, W, H);
-  ctx.globalAlpha = .3; ctx.drawImage(bg, 0, 0, W, H); ctx.globalAlpha = 1;
-  ctx.fillStyle = 'rgba(6,4,3,.62)'; ctx.fillRect(0, 0, W, H);
+  drawCuteBg();
   badge();
 
   var px = 18, py = 86, pw = W - 36, ph = 600;
   ctx.save();
   ctx.translate(px + pw / 2, py + ph / 2); ctx.rotate(-0.008); ctx.translate(-(px + pw / 2), -(py + ph / 2));
   rr(px, py, pw, ph, 6);
-  ctx.fillStyle = 'rgba(216,201,166,.98)'; ctx.fill();
+  ctx.fillStyle = 'rgba(255,253,246,.99)'; ctx.fill();
   ctx.strokeStyle = 'rgba(90,74,52,.4)'; ctx.lineWidth = 1; ctx.stroke();
   ctx.save(); rr(px, py, pw, ph, 6); ctx.clip();
   for (var i = 0; i < 26; i++) {
@@ -4871,7 +4951,7 @@ function drawOrderV5() {
   var nx = px + 20, ny = py + 292, nw = pw - 40, nh = 84;
   ctx.save(); ctx.translate(nx + nw / 2, ny + nh / 2); ctx.rotate(0.012); ctx.translate(-(nx + nw / 2), -(ny + nh / 2));
   rr(nx, ny, nw, nh, 3);
-  ctx.fillStyle = 'rgba(232,214,152,.98)'; ctx.fill();
+  ctx.fillStyle = '#FFF3C9'; ctx.fill();
   ctx.strokeStyle = 'rgba(120,98,60,.25)'; ctx.lineWidth = 1; ctx.stroke();
   text('备注', nx + 16, ny + 24, 12, 'rgba(122,90,30,.9)', 'left', '700');
   text(L.note, nx + 16, ny + 50, 15, '#4a3a20', 'left', '700');
@@ -4897,36 +4977,34 @@ function drawOrderV5() {
   ctx.restore();
 
   rr(21, 706, 120, 52, 13);
-  ctx.fillStyle = 'rgba(20,18,15,.85)'; ctx.fill();
-  ctx.strokeStyle = 'rgba(239,230,212,.3)'; ctx.lineWidth = 1; ctx.stroke();
-  text('返回工单簿', 81, 738, 14, 'rgba(239,230,212,.92)', 'center', '700');
+  ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(74,58,44,.3)'; ctx.lineWidth = 1; ctx.stroke();
+  text('返回工单簿', 81, 738, 14, 'rgba(74,58,44,.92)', 'center', '700');
   HITS.push({ id: 'back', x: 21, y: 706, w: 120, h: 52 });
 
   rr(151, 706, W - 172, 52, 13);
   var bg2 = ctx.createLinearGradient(0, 706, 0, 758);
-  bg2.addColorStop(0, '#e6d7b4'); bg2.addColorStop(1, '#cdbb93');
+  bg2.addColorStop(0, '#FFCF87'); bg2.addColorStop(1, '#F5A94E');
   ctx.fillStyle = bg2; ctx.fill();
-  ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 1; ctx.stroke();
-  text('接单，去现场', 151 + (W - 172) / 2, 738, 17, '#241d14', 'center', '700');
+  ctx.strokeStyle = 'rgba(150,110,70,.20)'; ctx.lineWidth = 1; ctx.stroke();
+  text('走，去修！', 151 + (W - 172) / 2, 738, 17, '#4A2E14', 'center', '700');
   HITS.push({ id: 'accept', x: 151, y: 706, w: W - 172, h: 52 });
-  text('游戏内操作均为虚构，请勿模仿。', W / 2, 784, 10, 'rgba(169,156,134,.7)', 'center');
+  text('游戏内操作均为虚构，请勿模仿。', W / 2, 784, 10, 'rgba(110,90,72,.8)', 'center');
 }
 
 /* ---------------- 工作面 ---------------- */
 function drawHudV5() {
   var gr = ctx.createLinearGradient(0, 0, 0, 120);
-  gr.addColorStop(0, 'rgba(6,4,3,.84)'); gr.addColorStop(1, 'rgba(6,4,3,0)');
+  gr.addColorStop(0, 'rgba(255,248,236,.84)'); gr.addColorStop(1, 'rgba(255,248,236,0)');
   ctx.fillStyle = gr; ctx.fillRect(0, 0, W, 120);
-  text('工单 ' + (L.no < 10 ? '0' : '') + L.no + ' · ' + L.customer, 21, 34, 12, rgba(C.dim, .95));
-  text(L.title, 21, 64, 22, C.cream, 'left', '700');
-  text('步骤 ' + STATE.steps + ' · ' + clockText(), 21, 88, 11, 'rgba(169,156,134,.8)');
-  badge();
+  text('工单 ' + (L.no < 10 ? '0' : '') + L.no + ' · ' + L.customer, 21, 34, 12, 'rgba(120,98,78,.95)');
+  text(L.title, 21, 64, 22, '#4A3A2C', 'left', '700');
+  text('步骤 ' + STATE.steps + ' · ' + clockText(), 21, 88, 11, 'rgba(120,98,78,.9)');
+  drawMascot(W - 64, 4, 46, (STATE.hint && STATE.hint.indexOf('没通过') === 0) ? 'sad' : 'happy');
 }
 function drawBenchV5() {
   HITS.length = 0;
-  ctx.fillStyle = '#0b0908'; ctx.fillRect(0, 0, W, H);
-  ctx.globalAlpha = .2; ctx.drawImage(bg, 0, 0, W, H); ctx.globalAlpha = 1;
-  ctx.fillStyle = 'rgba(6,4,3,.76)'; ctx.fillRect(0, 0, W, H);
+  drawCuteBg();
   drawHudV5();
   // 工作面也能直接回工单簿（这一单的进度留着，回去点同一单接着做）
   chip('← 工单簿', W - 18 - 84, 66, false, 84);
@@ -4938,20 +5016,20 @@ function drawBenchV5() {
   ctx.translate(0, (1 - a) * 16);
   ctx.globalAlpha = a;
   rr(c.x, c.y, c.w, c.h, 10);
-  ctx.fillStyle = '#171410'; ctx.fill();
-  ctx.strokeStyle = 'rgba(224,192,136,.32)'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = '#FFFFFF'; ctx.fill();
+  ctx.strokeStyle = 'rgba(230,140,55,.32)'; ctx.lineWidth = 1; ctx.stroke();
   ctx.save(); rr(c.x, c.y, c.w, c.h, 10); ctx.clip();
   for (var i = 0; i < 24; i++) {
-    ctx.strokeStyle = 'rgba(224,192,136,' + (0.016 + (i % 3) * 0.007) + ')';
+    ctx.strokeStyle = 'rgba(224,192,136,' + (0.035 + (i % 3) * 0.022) + ')';
     ctx.lineWidth = 1; ctx.beginPath();
     ctx.moveTo(c.x, c.y + 14 + i * 21); ctx.lineTo(c.x + c.w, c.y + 10 + i * 21); ctx.stroke();
   }
   ctx.restore();
 
-  text('工单 ' + (L.no < 10 ? '0' : '') + L.no + ' · 附页', c.x + 18, c.y + 24, 11, 'rgba(224,192,136,.82)', 'left', '700');
-  text(L.sheet.title, c.x + 16, c.y + 52, 19, '#f0e3c4', 'left', '700');
-  text(L.sheet.sub, c.x + 18, c.y + 71, 10, 'rgba(239,230,212,.6)');
-  line([c.x + 16, c.y + 80], [c.x + c.w - 16, c.y + 80], 'rgba(224,192,136,.22)', 1);
+  text('工单 ' + (L.no < 10 ? '0' : '') + L.no + ' · 附页', c.x + 18, c.y + 24, 11, 'rgba(230,140,55,.82)', 'left', '700');
+  text(L.sheet.title, c.x + 16, c.y + 52, 19, '#4A3A2C', 'left', '700');
+  text(L.sheet.sub, c.x + 18, c.y + 71, 10, 'rgba(92,74,56,.82)');
+  line([c.x + 16, c.y + 80], [c.x + c.w - 16, c.y + 80], 'rgba(230,140,55,.22)', 1);
 
   var s = sheetView();
   var live = liveEls();
@@ -4961,8 +5039,8 @@ function drawBenchV5() {
   ctx.restore();
 
   drawSheetOverlayV5(live, showLive);
-  text('端点、走线都在图上，工具和通电也在这里用。', c.x + 18, c.y + c.h - 40, 11, 'rgba(239,230,212,.66)');
-  text('接线以现场为准 · 低压 6V 安全作业', c.x + 18, c.y + c.h - 22, 10, 'rgba(169,156,134,.7)');
+  text('端点、走线都在图上，工具和通电也在这里用。', c.x + 18, c.y + c.h - 40, 11, 'rgba(92,74,56,.9)');
+  text('接线以现场为准 · 低压 6V 安全作业', c.x + 18, c.y + c.h - 22, 10, 'rgba(120,98,78,.8)');
   ctx.globalAlpha = 1;
   ctx.restore();
 
@@ -4974,9 +5052,9 @@ function drawBenchV5() {
 
 function drawSheetV5(px, py, pw, ph, live, showLive) {
   var X = function (v) { return px + v; }, Y = function (v) { return py + v; };
-  for (var gx = 20; gx < pw; gx += 24) line([X(gx), Y(0)], [X(gx), Y(ph)], 'rgba(224,192,136,.045)', 1);
-  for (var gy = 20; gy < ph; gy += 24) line([X(0), Y(gy)], [X(pw), Y(gy)], 'rgba(224,192,136,.045)', 1);
-  text('走线示意 · 非电气原理图', X(14), Y(18), 11, 'rgba(169,156,134,.7)', 'left', '700');
+  for (var gx = 20; gx < pw; gx += 24) line([X(gx), Y(0)], [X(gx), Y(ph)], 'rgba(200,150,100,.12)', 1);
+  for (var gy = 20; gy < ph; gy += 24) line([X(0), Y(gy)], [X(pw), Y(gy)], 'rgba(200,150,100,.12)', 1);
+  text('走线示意 · 非电气原理图', X(14), Y(18), 11, 'rgba(120,96,74,.85)', 'left', '700');
 
   var sh = L.sheet, i, w;
   // 走线
@@ -5009,10 +5087,10 @@ function drawSheetV5(px, py, pw, ph, live, showLive) {
     var pp = f.path || [];
     g.beginPath();
     for (var k = 0; k < pp.length; k++) { if (k) g.lineTo(X(pp[k][0]), Y(pp[k][1])); else g.moveTo(X(pp[k][0]), Y(pp[k][1])); }
-    g.strokeStyle = 'rgba(232,120,96,.9)'; g.lineWidth = 2.6; g.setLineDash([5, 4]);
+    g.strokeStyle = 'rgba(226,88,60,.9)'; g.lineWidth = 2.6; g.setLineDash([5, 4]);
     g.stroke(); g.setLineDash([]);
     var mid = pp[Math.floor(pp.length / 2)] || [0, 0];
-    text('多余', X(mid[0]), Y(mid[1]) - 7, 9, 'rgba(232,150,110,.95)', 'center', '700');
+    text('多余', X(mid[0]), Y(mid[1]) - 7, 9, 'rgba(206,86,44,.95)', 'center', '700');
     var xs = pp.map(function (p) { return p[0]; }), ys = pp.map(function (p) { return p[1]; });
     var mx = Math.min.apply(null, xs), my = Math.min.apply(null, ys);
     HITS.push({ id: 'stray:' + i, x: X(mx) - 14, y: Y(my) - 14, w: (Math.max.apply(null, xs) - mx) + 28, h: (Math.max.apply(null, ys) - my) + 28 });
@@ -5030,15 +5108,15 @@ function drawSheetV5(px, py, pw, ph, live, showLive) {
       var qq = sh.posts[qi];
       if (Math.abs(qq.y - p.y) < 10 && Math.abs(qq.x - p.x) < 34) lx = p.x + (p.x <= qq.x ? -9 : 9);
     }
-    text(p.label, X(lx), Y(p.y + 18), 10, '#f0e3c4', 'center', '700');
+    text(p.label, X(lx), Y(p.y + 18), 10, '#4A3A2C', 'center', '700');
     HITS.push({ id: 'node:' + p.node, x: X(p.x) - 17, y: Y(p.y) - 17, w: 34, h: 34 });
   }
 
   // 图例
   line([X(18), Y(314)], [X(42), Y(314)], C.copper, 3.4);
-  text('走线', X(48), Y(318), 10, 'rgba(239,230,212,.55)');
+  text('走线', X(48), Y(318), 10, 'rgba(74,58,44,.55)');
   g.beginPath(); g.arc(X(94), Y(314), 4.4, 0, 6.284); g.fillStyle = C.brassHi; g.fill();
-  text('端点', X(102), Y(318), 10, 'rgba(239,230,212,.55)');
+  text('端点', X(102), Y(318), 10, 'rgba(74,58,44,.55)');
 }
 
 function drawCable(X, Y, path, color) {
@@ -5046,7 +5124,7 @@ function drawCable(X, Y, path, color) {
   g.beginPath();
   for (var i = 0; i < path.length; i++) { if (i) g.lineTo(X(path[i][0]), Y(path[i][1])); else g.moveTo(X(path[i][0]), Y(path[i][1])); }
   g.lineJoin = 'round'; g.lineCap = 'round';
-  g.strokeStyle = 'rgba(0,0,0,.55)'; g.lineWidth = 6.4; g.stroke();
+  g.strokeStyle = 'rgba(150,110,70,.30)'; g.lineWidth = 6.4; g.stroke();
   g.strokeStyle = color || C.copper; g.lineWidth = 4; g.stroke();
   g.strokeStyle = 'rgba(255,214,160,.3)'; g.lineWidth = 1.1; g.stroke();
 }
@@ -5058,21 +5136,34 @@ function drawCableCut(X, Y, path) {
   g.beginPath();
   for (var i = start; i < n; i++) { if (i > start) g.lineTo(X(path[i][0]), Y(path[i][1])); else g.moveTo(X(path[i][0]), Y(path[i][1])); }
   g.lineJoin = 'round'; g.lineCap = 'round';
-  g.strokeStyle = 'rgba(0,0,0,.55)'; g.lineWidth = 6.4; g.stroke();
+  g.strokeStyle = 'rgba(150,110,70,.30)'; g.lineWidth = 6.4; g.stroke();
   g.strokeStyle = C.copper; g.lineWidth = 4; g.stroke();
   g.strokeStyle = 'rgba(255,214,160,.3)'; g.lineWidth = 1.1; g.stroke();
   var tip = path[start];
   g.beginPath(); g.arc(X(tip[0]), Y(tip[1]), 3.2, 0, 6.284); g.fillStyle = '#f2c384'; g.fill();
   g.beginPath(); g.arc(X(tip[0]), Y(tip[1]), 6.5, 0, 6.284); g.strokeStyle = 'rgba(232,150,110,.7)'; g.lineWidth = 1; g.stroke();
-  text('线头脱开', X(tip[0]) - 6, Y(tip[1]) + 30, 9, 'rgba(232,150,110,.95)', 'right', '700');
+  text('线头脱开', X(tip[0]) - 6, Y(tip[1]) + 30, 9, 'rgba(206,86,44,.95)', 'right', '700');
 }
 
+var BLOCK_TINT = {
+  battery: ['#FFF1D2', '#E0AC5F'],
+  switch: ['#E6F2FF', '#8BB4D4'],
+  button: ['#E6F2FF', '#8BB4D4'],
+  lamp: ['#FFF6D4', '#E2BC62'],
+  motor: ['#EAF7EC', '#96C7A4'],
+  fuse: ['#FFEEE4', '#DF9E80'],
+  resistor: ['#F3EEFF', '#AC9CCE'],
+  buzzer: ['#FFEDF1', '#DC9FAF']
+};
 function blockV5(X, Y, p, fill) {
-  rr(X(p.x), Y(p.y), p.w, p.h, 3);
-  ctx.fillStyle = fill || '#2f2a23'; ctx.fill();
-  ctx.strokeStyle = 'rgba(224,192,136,.42)'; ctx.lineWidth = 1; ctx.stroke();
-  line([X(p.x + 2), Y(p.y + 2)], [X(p.x + 2), Y(p.y + p.h - 2)], 'rgba(255,255,255,.07)', 2);
-  line([X(p.x + 2), Y(p.y + p.h - 2)], [X(p.x + p.w - 2), Y(p.y + p.h - 2)], 'rgba(0,0,0,.35)', 2);
+  var t = BLOCK_TINT[p.kind] || ['#FFF4E4', '#DFBC84'];
+  ctx.save();
+  ctx.shadowColor = 'rgba(150,100,50,.20)'; ctx.shadowBlur = 7; ctx.shadowOffsetY = 2;
+  rr(X(p.x), Y(p.y), p.w, p.h, 8);
+  ctx.fillStyle = t[0]; ctx.fill();
+  ctx.restore();
+  rr(X(p.x), Y(p.y), p.w, p.h, 8);
+  ctx.strokeStyle = t[1]; ctx.lineWidth = 1.5; ctx.stroke();
 }
 
 function drawPartV5(p, X, Y, live, showLive) {
@@ -5082,44 +5173,44 @@ function drawPartV5(p, X, Y, live, showLive) {
   var el = live && p.id ? live[p.id] : null;
 
   if (p.kind === 'battery') {
-    blockV5(X, Y, p, broken ? '#2a2620' : '#2f2a23');
-    for (var i = 1; i < 4; i++) line([X(p.x + i * 17), Y(p.y + 4)], [X(p.x + i * 17), Y(p.y + p.h - 6)], 'rgba(0,0,0,.4)', 1);
-    text(p.label, X(p.x + p.w / 2), Y(p.y + 28), 12, '#e8dcc0', 'center', '700');
-    text(p.sub, X(p.x + p.w / 2), Y(p.y + 46), 9, 'rgba(239,230,212,.6)', 'center');
-    if (broken) text('老化', X(p.x + p.w / 2), Y(p.y + p.h - 8), 9, 'rgba(232,150,110,.95)', 'center', '700');
+    blockV5(X, Y, p, broken ? '#FFEFE0' : '#FFF4E4');
+    for (var i = 1; i < 4; i++) line([X(p.x + i * 17), Y(p.y + 4)], [X(p.x + i * 17), Y(p.y + p.h - 6)], 'rgba(150,110,70,.22)', 1);
+    text(p.label, X(p.x + p.w / 2), Y(p.y + 28), 12, '#4A3A2C', 'center', '700');
+    text(p.sub, X(p.x + p.w / 2), Y(p.y + 46), 9, 'rgba(74,58,44,.6)', 'center');
+    if (broken) text('老化', X(p.x + p.w / 2), Y(p.y + p.h - 8), 9, 'rgba(206,86,44,.95)', 'center', '700');
     HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
     return;
   }
 
   if (p.kind === 'switch' || p.kind === 'button') {
-    blockV5(X, Y, p, broken ? '#312a22' : '#2f2a23');
+    blockV5(X, Y, p, broken ? '#FFEFE0' : '#FFF4E4');
     var closed = STATE.switches[p.id];
     var cx = X(p.x + 10), cy = Y(p.y + p.h - 4);
     var ex = X(p.x + p.w - 10), ey = closed ? Y(p.y + p.h - 4) : Y(p.y + 6);
     g.beginPath(); g.moveTo(cx, cy); g.lineTo(ex, ey);
     g.strokeStyle = broken ? '#a97a55' : C.brassHi; g.lineWidth = 4.4; g.lineCap = 'round'; g.stroke();
-    g.beginPath(); g.arc(ex, ey, 3.6, 0, 6.284); g.fillStyle = '#efe6d4'; g.fill();
-    text(p.label, X(p.x + p.w / 2), Y(p.y + 18), 11, '#e8dcc0', 'center', '700');
-    text(closed ? '闭合' : '断开', X(p.x + p.w / 2), Y(p.y + p.h - 10), 9, closed ? 'rgba(168,208,187,.9)' : 'rgba(214,140,120,.9)', 'center', '700');
-    if (broken) { text('锈', X(p.x + p.w - 12), Y(p.y + 16), 9, 'rgba(232,150,110,.95)', 'center', '700'); }
+    g.beginPath(); g.arc(ex, ey, 3.6, 0, 6.284); g.fillStyle = '#4A3A2C'; g.fill();
+    text(p.label, X(p.x + p.w / 2), Y(p.y + 18), 11, '#4A3A2C', 'center', '700');
+    text(closed ? '闭合' : '断开', X(p.x + p.w / 2), Y(p.y + p.h - 10), 9, closed ? 'rgba(45,130,96,.95)' : 'rgba(198,86,58,.95)', 'center', '700');
+    if (broken) { text('锈', X(p.x + p.w - 12), Y(p.y + 16), 9, 'rgba(206,86,44,.95)', 'center', '700'); }
     HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
     return;
   }
 
   if (p.kind === 'lamp') {
-    blockV5(X, Y, p, '#2b2721');
+    blockV5(X, Y, p, '#FFEFE0');
     var b = p.bulb || [p.x + p.w / 2, p.y - 10];
     var bright = showLive && el ? (el.brightness || 0) : 0;
     if (broken) {
       g.beginPath(); g.arc(X(b[0]), Y(b[1]), 13, 0, 6.284);
-      g.fillStyle = 'rgba(30,26,20,.9)'; g.fill();
-      g.strokeStyle = 'rgba(169,156,134,.5)'; g.lineWidth = 1; g.setLineDash([3, 3]); g.stroke(); g.setLineDash([]);
-      text('灯泡不在', X(b[0]), Y(b[1]) + 26, 9, 'rgba(232,150,110,.95)', 'center', '700');
+      g.fillStyle = 'rgba(255,240,222,.95)'; g.fill();
+      g.strokeStyle = 'rgba(138,116,94,.5)'; g.lineWidth = 1; g.setLineDash([3, 3]); g.stroke(); g.setLineDash([]);
+      text('灯泡不在', X(b[0]), Y(b[1]) + 26, 9, 'rgba(206,86,44,.95)', 'center', '700');
     } else {
       var rg2 = g.createRadialGradient(X(b[0]) - 5, Y(b[1]) - 6, 1, X(b[0]), Y(b[1]), 15);
-      rg2.addColorStop(0, 'rgba(255,246,214,.85)'); rg2.addColorStop(.65, 'rgba(240,220,170,.32)'); rg2.addColorStop(1, 'rgba(196,196,180,.10)');
+      rg2.addColorStop(0, '#FFFDF0'); rg2.addColorStop(.6, '#FFEFC4'); rg2.addColorStop(1, '#F6D98F');
       g.beginPath(); g.arc(X(b[0]), Y(b[1]), 15, 0, 6.284); g.fillStyle = rg2; g.fill();
-      g.strokeStyle = 'rgba(255,255,240,.45)'; g.lineWidth = 1; g.stroke();
+      g.strokeStyle = 'rgba(198,152,64,.85)'; g.lineWidth = 1.4; g.stroke();
       if (bright > 0.05) {
         var rgL = g.createRadialGradient(X(b[0]), Y(b[1]), 2, X(b[0]), Y(b[1]), 48);
         rgL.addColorStop(0, 'rgba(255,242,200,.8)'); rgL.addColorStop(1, 'rgba(255,214,140,0)');
@@ -5130,13 +5221,13 @@ function drawPartV5(p, X, Y, live, showLive) {
       g.beginPath(); g.moveTo(X(b[0]) - 5, Y(b[1]) + 10); g.lineTo(X(b[0]) - 5, Y(b[1]) + 20); g.lineTo(X(b[0]) + 5, Y(b[1]) + 20); g.lineTo(X(b[0]) + 5, Y(b[1]) + 10);
       g.strokeStyle = C.brass; g.lineWidth = 3; g.stroke();
     }
-    text(p.label, X(p.x + p.w / 2), Y(p.y + p.h - 12), 10, 'rgba(239,230,212,.6)', 'center');
+    text(p.label, X(p.x + p.w / 2), Y(p.y + p.h - 12), 10, 'rgba(74,58,44,.6)', 'center');
     HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
     return;
   }
 
   if (p.kind === 'motor') {
-    blockV5(X, Y, p, '#2a2724');
+    blockV5(X, Y, p, '#FFEFE0');
     var mx = X(p.x + p.w / 2), my = Y(p.y + 26);
     var spin = 0, on = showLive && el && el.on;
     if (on) spin = (now() / 90) % 6.284;
@@ -5144,32 +5235,32 @@ function drawPartV5(p, X, Y, live, showLive) {
       var ang = spin + q * 2.094;
       g.beginPath(); g.moveTo(mx, my);
       g.lineTo(mx + Math.cos(ang) * 16, my + Math.sin(ang) * 16);
-      g.strokeStyle = on ? 'rgba(224,192,136,.95)' : 'rgba(169,156,134,.5)'; g.lineWidth = 5; g.lineCap = 'round'; g.stroke();
+      g.strokeStyle = on ? 'rgba(230,140,55,.95)' : 'rgba(138,116,94,.5)'; g.lineWidth = 5; g.lineCap = 'round'; g.stroke();
     }
     g.beginPath(); g.arc(mx, my, 4, 0, 6.284); g.fillStyle = C.brassHi; g.fill();
-    text(p.label, X(p.x + p.w / 2), Y(p.y + p.h - 12), 10, 'rgba(239,230,212,.6)', 'center');
+    text(p.label, X(p.x + p.w / 2), Y(p.y + p.h - 12), 10, 'rgba(74,58,44,.6)', 'center');
     HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
     return;
   }
 
   if (p.kind === 'fuse') {
-    blockV5(X, Y, p, broken ? '#332a22' : '#2f2a23');
+    blockV5(X, Y, p, broken ? '#FFEFE0' : '#FFF4E4');
     var fx0 = X(p.x + 10), fx1 = X(p.x + p.w - 10), fy = Y(p.y + p.h / 2);
     rr(fx0, fy - 7, fx1 - fx0, 14, 7);
-    ctx.fillStyle = 'rgba(210,220,210,.16)'; ctx.fill();
-    ctx.strokeStyle = 'rgba(210,220,210,.45)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = 'rgba(226,240,228,.6)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(120,150,130,.55)'; ctx.lineWidth = 1; ctx.stroke();
     g.beginPath();
     if (broken) { g.moveTo(fx0 + 4, fy); g.lineTo((fx0 + fx1) / 2 - 6, fy); g.moveTo((fx0 + fx1) / 2 + 6, fy); g.lineTo(fx1 - 4, fy); }
     else { g.moveTo(fx0 + 4, fy); g.lineTo(fx1 - 4, fy); }
-    g.strokeStyle = broken ? 'rgba(232,150,110,.9)' : 'rgba(240,230,200,.8)'; g.lineWidth = 1.6; g.stroke();
-    text(p.label, X(p.x + p.w / 2), Y(p.y + 14), 10, '#e8dcc0', 'center', '700');
-    text(broken ? '已熔断' : p.sub, X(p.x + p.w / 2), Y(p.y + p.h - 5), 8, broken ? 'rgba(232,150,110,.95)' : 'rgba(239,230,212,.5)', 'center');
+    g.strokeStyle = broken ? 'rgba(232,150,110,.9)' : 'rgba(120,90,50,.8)'; g.lineWidth = 1.6; g.stroke();
+    text(p.label, X(p.x + p.w / 2), Y(p.y + 14), 10, '#4A3A2C', 'center', '700');
+    text(broken ? '已熔断' : p.sub, X(p.x + p.w / 2), Y(p.y + p.h - 5), 8, broken ? 'rgba(206,86,44,.95)' : 'rgba(74,58,44,.5)', 'center');
     HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
     return;
   }
 
   if (p.kind === 'resistor') {
-    blockV5(X, Y, p, '#2f2a23');
+    blockV5(X, Y, p, '#FFF4E4');
     var rx0 = X(p.x + 12), rx1 = X(p.x + p.w - 12), ry = Y(p.y + p.h / 2);
     rr(rx0, ry - 7, rx1 - rx0, 14, 4);
     ctx.fillStyle = '#b49a72'; ctx.fill();
@@ -5178,8 +5269,8 @@ function drawPartV5(p, X, Y, live, showLive) {
       var bx = rx0 + 8 + bi * ((rx1 - rx0 - 16) / 2);
       line([bx, ry - 7], [bx, ry + 7], bands[bi], 3);
     }
-    text(p.label, X(p.x + p.w / 2), Y(p.y + 13), 9, '#e8dcc0', 'center', '700');
-    text(p.sub, X(p.x + p.w / 2), Y(p.y + p.h - 4), 8, 'rgba(239,230,212,.5)', 'center');
+    text(p.label, X(p.x + p.w / 2), Y(p.y + 13), 9, '#4A3A2C', 'center', '700');
+    text(p.sub, X(p.x + p.w / 2), Y(p.y + p.h - 4), 8, 'rgba(74,58,44,.5)', 'center');
     HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
     return;
   }
@@ -5195,32 +5286,32 @@ function drawPartV5(p, X, Y, live, showLive) {
     }
     g.beginPath(); g.arc(dx, dy, 11, Math.PI, 0);
     g.lineTo(dx + 11, dy + 8); g.lineTo(dx - 11, dy + 8); g.closePath();
-    g.fillStyle = broken ? 'rgba(120,80,70,.55)' : (on2 ? '#ff8a6a' : 'rgba(200,120,100,.55)');
+    g.fillStyle = broken ? 'rgba(214,160,150,.6)' : (on2 ? '#ff8a6a' : 'rgba(200,120,100,.55)');
     g.fill(); g.strokeStyle = 'rgba(255,220,200,.45)'; g.lineWidth = 1; g.stroke();
     g.beginPath(); g.moveTo(dx - 11, dy + 8); g.lineTo(dx - 11, dy + 18); g.moveTo(dx + 11, dy + 8); g.lineTo(dx + 11, dy + 18);
     g.strokeStyle = 'rgba(200,200,190,.6)'; g.lineWidth = 2; g.stroke();
     if (broken) {
-      rr(dx - 54, dy - 6, 30, 16, 5); g.fillStyle = 'rgba(24,20,16,.92)'; g.fill();
-      text('反接', dx - 39, dy + 6, 9, 'rgba(232,150,110,.95)', 'center', '700');
+      rr(dx - 54, dy - 6, 30, 16, 5); g.fillStyle = 'rgba(255,255,255,.92)'; g.fill();
+      text('反接', dx - 39, dy + 6, 9, 'rgba(206,86,44,.95)', 'center', '700');
     }
     HITS.push({ id: 'part:' + p.id, x: dx - 18, y: dy - 16, w: 36, h: 52 });
     return;
   }
 
   if (p.kind === 'buzzer') {
-    blockV5(X, Y, p, '#2f2a23');
+    blockV5(X, Y, p, '#FFF4E4');
     var bx2 = X(p.x + p.w / 2), by2 = Y(p.y + p.h / 2);
-    g.beginPath(); g.arc(bx2, by2, 12, 0, 6.284); g.fillStyle = '#3a342b'; g.fill();
-    g.strokeStyle = 'rgba(224,192,136,.6)'; g.lineWidth = 1.5; g.stroke();
-    text(p.label, X(p.x + p.w / 2), Y(p.y + p.h - 6), 9, 'rgba(239,230,212,.6)', 'center');
+    g.beginPath(); g.arc(bx2, by2, 12, 0, 6.284); g.fillStyle = '#FFE7C8'; g.fill();
+    g.strokeStyle = 'rgba(230,140,55,.6)'; g.lineWidth = 1.5; g.stroke();
+    text(p.label, X(p.x + p.w / 2), Y(p.y + p.h - 6), 9, 'rgba(74,58,44,.6)', 'center');
     HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
     return;
   }
 
   if (p.kind === 'post') return;
   // 兜底
-  blockV5(X, Y, p, '#2f2a23');
-  text(p.label || p.id, X(p.x + p.w / 2), Y(p.y + p.h / 2 + 4), 10, '#e8dcc0', 'center');
+  blockV5(X, Y, p, '#FFF4E4');
+  text(p.label || p.id, X(p.x + p.w / 2), Y(p.y + p.h / 2 + 4), 10, '#4A3A2C', 'center');
   HITS.push({ id: 'part:' + p.id, x: X(p.x), y: Y(p.y), w: p.w, h: p.h });
 }
 
@@ -5235,29 +5326,29 @@ function drawSheetOverlayV5(live, showLive) {
   for (var i = 0; i < posts.length; i++) {
     var p = posts[i];
     var px = SX(p.x), py = SY(p.y);
-    if (STATE.tool === 'wire') ring(px, py, STATE.wireFrom === p.node ? 'rgba(232,196,120,.85)' : 'rgba(232,196,120,.35)', 8);
-    if (STATE.tool === 'meter') ring(px, py, 'rgba(169,198,224,.45)', 7);
+    if (STATE.tool === 'wire') ring(px, py, STATE.wireFrom === p.node ? 'rgba(230,140,55,.85)' : 'rgba(230,140,55,.35)', 8);
+    if (STATE.tool === 'meter') ring(px, py, 'rgba(90,150,200,.45)', 7);
     if (STATE.tool === 'meter' && (STATE.probeA === p.node || STATE.probeB === p.node)) probeDot([px, py], true);
   }
 }
 function drawMeterPanelV5() {
   var x = 24, y = 292, w = 210, h = 62;
   rr(x, y, w, h, 10);
-  ctx.fillStyle = 'rgba(10,14,12,.94)'; ctx.fill();
-  ctx.strokeStyle = 'rgba(169,198,224,.35)'; ctx.lineWidth = 1; ctx.stroke();
+  ctx.fillStyle = 'rgba(255,255,255,.94)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(90,150,200,.35)'; ctx.lineWidth = 1; ctx.stroke();
   var a = STATE.probeA, b = STATE.probeB;
-  text('直流电压档 · ' + (a || '—') + ' – ' + (b || '—'), x + 10, y + 17, 9, 'rgba(169,198,224,.9)', 'left', '700');
+  text('直流电压档 · ' + (a || '—') + ' – ' + (b || '—'), x + 10, y + 17, 9, 'rgba(90,150,200,.9)', 'left', '700');
   var val = (a && b) ? STATE.meterText : null;
-  mono(val != null ? val : '---', x + 11, y + 38, 19, val != null ? '#d8ecff' : 'rgba(216,236,255,.3)');
-  text('V', x + w - 10, y + 40, 11, 'rgba(216,236,255,.7)', 'right', '700');
-  text(a && b ? '读数已出' : (a ? '再点第二个端点' : '点两个端点取读数'), x + 10, y + 55, 8, 'rgba(169,156,134,.85)');
+  mono(val != null ? val : '---', x + 11, y + 38, 19, val != null ? '#1D5E8C' : 'rgba(29,94,140,.3)');
+  text('V', x + w - 10, y + 40, 11, 'rgba(29,94,140,.7)', 'right', '700');
+  text(a && b ? '读数已出' : (a ? '再点第二个端点' : '点两个端点取读数'), x + 10, y + 55, 8, 'rgba(138,116,94,.85)');
 }
 
 function drawBottomBarV5() {
   var gr = ctx.createLinearGradient(0, 650, 0, H);
-  gr.addColorStop(0, 'rgba(6,4,3,0)'); gr.addColorStop(.35, 'rgba(6,4,3,.86)'); gr.addColorStop(1, 'rgba(6,4,3,.97)');
+  gr.addColorStop(0, 'rgba(255,248,236,0)'); gr.addColorStop(.35, 'rgba(255,248,236,.86)'); gr.addColorStop(1, 'rgba(255,248,236,.97)');
   ctx.fillStyle = gr; ctx.fillRect(0, 650, W, H - 650);
-  text(STATE.hint || '', 21, 698, 11, 'rgba(239,230,212,.85)');
+  text(STATE.hint || '', 21, 698, 11, 'rgba(92,72,54,.95)');
 
   var chips = [['meter', '万用表'], ['wire', '接线'], ['part', '换件'], ['pull', '拔线'], ['hint', '提示']];
   var show = [];
@@ -5274,31 +5365,29 @@ function drawBottomBarV5() {
 
   rr(21, 748, W - 42, 44, 12);
   var bg2 = ctx.createLinearGradient(0, 748, 0, 792);
-  bg2.addColorStop(0, '#e6d7b4'); bg2.addColorStop(1, '#cdbb93');
+  bg2.addColorStop(0, '#FFB454'); bg2.addColorStop(1, '#F08A2A');
   ctx.fillStyle = bg2; ctx.fill();
-  ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 1; ctx.stroke();
-  text(STATE.powerSeq ? '通电中…' : '通电验收', W / 2, 776, 16, '#241d14', 'center', '700');
+  ctx.strokeStyle = 'rgba(180,110,40,.45)'; ctx.lineWidth = 1; ctx.stroke();
+  text(STATE.powerSeq ? '通电中…' : '通电试试', W / 2, 776, 16, '#FFFFFF', 'center', '700');
   HITS.push({ id: 'primary', x: 21, y: 748, w: W - 42, h: 44 });
 }
 function chip(label, x, y, active, w) {
   w = w || 62;
   rr(x, y, w, 30, 9);
-  ctx.fillStyle = active ? 'rgba(224,192,136,.20)' : 'rgba(20,18,15,.78)'; ctx.fill();
-  ctx.strokeStyle = active ? 'rgba(224,192,136,.7)' : 'rgba(239,230,212,.22)'; ctx.lineWidth = 1; ctx.stroke();
-  text(label, x + w / 2, y + 20, 12, active ? '#f0dcae' : 'rgba(239,230,212,.82)', 'center', '700');
+  ctx.fillStyle = active ? 'rgba(230,140,55,.20)' : 'rgba(255,255,255,.78)'; ctx.fill();
+  ctx.strokeStyle = active ? 'rgba(230,140,55,.7)' : 'rgba(74,58,44,.22)'; ctx.lineWidth = 1; ctx.stroke();
+  text(label, x + w / 2, y + 20, 12, active ? '#C2621C' : 'rgba(74,58,44,.82)', 'center', '700');
 }
 
 /* ---------------- 结算 ---------------- */
 function drawSettleV5() {
   HITS.length = 0;
-  ctx.fillStyle = '#0b0908'; ctx.fillRect(0, 0, W, H);
-  ctx.globalAlpha = .3; ctx.drawImage(bg, 0, 0, W, H); ctx.globalAlpha = 1;
-  ctx.fillStyle = 'rgba(6,4,3,.7)'; ctx.fillRect(0, 0, W, H);
-  badge();
+  drawCuteBg();
   var S = STATE.settle, J = S.job;
-  text('验收', 21, 40, 12, 'rgba(239,230,212,.7)', 'left', '700');
-  text('修好了', 21, 72, 26, '#f4e9cf', 'left', '700');
-  text(J.title + ' · ' + J.customer, 21, 94, 12, 'rgba(169,156,134,.9)');
+  drawMascot(296, 24, 58, 'happy');
+  text('验收', 21, 40, 12, 'rgba(74,58,44,.7)', 'left', '700');
+  text('修好了', 21, 72, 26, '#4A3A2C', 'left', '700');
+  text(J.title + ' · ' + J.customer, 21, 94, 12, 'rgba(138,116,94,.9)');
 
   var t = now() - S.t0;
   var rows = [
@@ -5315,19 +5404,19 @@ function drawSettleV5() {
     var y = y0 + i * 40;
     ctx.beginPath(); ctx.arc(31, y - 4, 10, 0, 6.284);
     ctx.fillStyle = rows[i][2] ? 'rgba(79,138,110,.85)' : 'rgba(168,69,46,.85)'; ctx.fill();
-    text(rows[i][2] ? '✓' : '×', 31, y, 12, '#f6f1e2', 'center', '700', 'middle');
-    text(rows[i][0], 50, y, 14, C.cream, 'left', '700', 'middle');
-    text(rows[i][1], W - 21, y, 11, rows[i][2] ? 'rgba(168,208,187,.95)' : 'rgba(214,140,120,.95)', 'right', '', 'middle');
+    text(rows[i][2] ? '✓' : '×', 31, y, 12, '#FFFFFF', 'center', '700', 'middle');
+    text(rows[i][0], 50, y, 14, '#4A3A2C', 'left', '700', 'middle');
+    text(rows[i][1], W - 21, y, 11, rows[i][2] ? 'rgba(45,130,96,.95)' : 'rgba(198,86,58,.95)', 'right', '', 'middle');
     ctx.globalAlpha = 1;
   }
 
   if (t > 760) {
     ctx.globalAlpha = Math.min(1, (t - 760) / 220);
     rr(21, 330, W - 42, 108, 10);
-    ctx.fillStyle = 'rgba(24,20,16,.9)'; ctx.fill();
-    ctx.strokeStyle = 'rgba(224,192,136,.18)'; ctx.lineWidth = 1; ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,.9)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(230,140,55,.18)'; ctx.lineWidth = 1; ctx.stroke();
     drawAvatar(33, 342, 40);
-    for (var f = 0; f < S.feedback.length; f++) text(S.feedback[f], 84, 356 + f * 20, 12, '#efe6d4');
+    for (var f = 0; f < S.feedback.length; f++) text(S.feedback[f], 84, 356 + f * 20, 12, '#4A3A2C');
     ctx.globalAlpha = 1;
   }
 
@@ -5335,25 +5424,25 @@ function drawSettleV5() {
     ctx.globalAlpha = Math.min(1, (t - 1220) / 200);
     drawStarsRow(21, 478, S.stars);
     var labels = ['修好', '省料', '省电'];
-    for (var q = 0; q < 3; q++) text(labels[q], 33 + q * 48, 500, 10, 'rgba(169,156,134,.9)', 'center');
-    text('步骤 ' + S.steps + ' · 通电 ' + S.attempts + ' 次', W - 21, 500, 10, 'rgba(169,156,134,.75)', 'right');
+    for (var q = 0; q < 3; q++) text(labels[q], 33 + q * 48, 500, 10, 'rgba(138,116,94,.9)', 'center');
+    text('步骤 ' + S.steps + ' · 通电 ' + S.attempts + ' 次', W - 21, 500, 10, 'rgba(138,116,94,.75)', 'right');
     ctx.globalAlpha = 1;
   }
 
   if (t > 1500) {
     ctx.globalAlpha = Math.min(1, (t - 1500) / 200);
     rr(21, 560, 150, 48, 12);
-    ctx.fillStyle = 'rgba(20,18,15,.85)'; ctx.fill();
-    ctx.strokeStyle = 'rgba(239,230,212,.3)'; ctx.lineWidth = 1; ctx.stroke();
-    text('重做这一单', 96, 590, 14, 'rgba(239,230,212,.92)', 'center', '700');
+    ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(74,58,44,.3)'; ctx.lineWidth = 1; ctx.stroke();
+    text('重做这一单', 96, 590, 14, 'rgba(74,58,44,.92)', 'center', '700');
     HITS.push({ id: 'again', x: 21, y: 560, w: 150, h: 48 });
     rr(183, 560, 171, 48, 12);
     var bg2 = ctx.createLinearGradient(0, 560, 0, 608);
-    bg2.addColorStop(0, '#e6d7b4'); bg2.addColorStop(1, '#cdbb93');
+    bg2.addColorStop(0, '#FFCF87'); bg2.addColorStop(1, '#F5A94E');
     ctx.fillStyle = bg2; ctx.fill();
-    text(STATE.jobIndex + 1 < JOBS.length ? '下一单' : '收工', 268, 590, 15, '#241d14', 'center', '700');
+    text(STATE.jobIndex + 1 < JOBS.length ? '下一单' : '收工', 268, 590, 15, '#4A2E14', 'center', '700');
     HITS.push({ id: 'done', x: 183, y: 560, w: 171, h: 48 });
-    text('游戏内操作均为虚构，请勿模仿。', W / 2, 640, 10, 'rgba(169,156,134,.66)', 'center');
+    text('游戏内操作均为虚构，请勿模仿。', W / 2, 640, 10, 'rgba(138,116,94,.66)', 'center');
     ctx.globalAlpha = 1;
   }
 }
