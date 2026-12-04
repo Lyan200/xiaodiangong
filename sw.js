@@ -1,5 +1,5 @@
 /* 小电工 PWA service worker: offline shell */
-const CACHE = 'xiaodiangong-v3';
+const CACHE = 'xiaodiangong-v4';
 const ASSETS = [
   './',
   './index.html',
