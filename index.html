@@ -4450,6 +4450,78 @@ STATE.probeA = null; STATE.probeB = null;
 STATE.meterText = '';
 STATE.hintsLeft = 0; STATE.hintIdx = 0;
 STATE.lastJudge = null;
+STATE.timeLimit = 0;        // 本单限时（秒）
+STATE.timeLeft = 0;         // 剩余（毫秒）
+STATE.deadline = null;      // 倒计时终点时间戳；null＝暂停
+STATE.timeUp = false;
+
+/* ---------------- 限时：按排障难度算 ---------------- */
+function difficultyOf(job) {
+  var faults = (job && job.faults) || [], score = 0;
+  for (var i = 0; i < faults.length; i++) {
+    var f = faults[i];
+    var t = (f.element && f.element.type) ? f.element.type : elType(f.element);
+    if (f.op === 'remove' && (t === 'wire' || t === 'cord')) score += 1.0;
+    else if (f.op === 'add') score += 1.4;
+    else if (f.op === 'remove') score += 1.6;
+    else score += 1.8;                       // age / blow / swap / set
+  }
+  if (faults.length > 1) score += (faults.length - 1) * 0.6;
+  return score;
+}
+function timeLimitOf(job) {
+  if (job && job.timeLimit) return job.timeLimit;
+  var sec = 30 + difficultyOf(job) * 32;
+  sec = Math.round(sec / 5) * 5;
+  return Math.max(45, Math.min(180, sec));
+}
+function difficultyStars(job) {
+  var s = difficultyOf(job);
+  return s <= 1.6 ? 1 : (s <= 2.5 ? 2 : 3);
+}
+function difficultyWord(job) {
+  var n = difficultyStars(job);
+  return n === 1 ? '简单' : (n === 2 ? '普通' : '挑战');
+}
+function fmtTime(sec) {
+  sec = Math.max(0, Math.ceil(sec));
+  var m = Math.floor(sec / 60), ss = sec % 60;
+  return m + ':' + (ss < 10 ? '0' : '') + ss;
+}
+function timerStart() {
+  if (STATE.timeUp || STATE.deadline != null || STATE.timeLeft <= 0) return;
+  STATE.deadline = now() + STATE.timeLeft;
+}
+function timerPause() {
+  if (STATE.deadline == null) return;
+  STATE.timeLeft = Math.max(0, STATE.deadline - now());
+  STATE.deadline = null;
+}
+function timerRemain() {
+  return STATE.deadline != null ? Math.max(0, STATE.deadline - now()) : STATE.timeLeft;
+}
+function timerTimeout() {
+  STATE.timeLeft = 0; STATE.deadline = null; STATE.timeUp = true;
+  STATE.powerSeq = null;
+  STATE.tool = null; STATE.wireFrom = null;
+  STATE.probeA = STATE.probeB = null; STATE.meterText = '';
+  STATE.hint = '时间到：这一单先放下。';
+  STATE.screen = 'timeup';
+  kick();
+}
+
+/* ---------------- 广告预埋点（暂未接入，默认关） ----------------
+   接入平台时只改这里：showRewarded(slot, cb) 播完广告回调 cb(true)。
+   现成落点：
+     time_up      时间到 → 看广告 +30 秒
+     hint_extra   提示用完 → 看广告多一条提示
+     settle_bonus 结算 → 看广告补一颗星
+   接入前 enabled 保持 false，界面上不会出现任何广告按钮。 */
+var ADS = {
+  enabled: false,
+  extraTimeSec: 30,
+  showRewarded: function (slot, cb) { if (cb) cb(false); }
+};
 
 function curJob() { return JOBS[STATE.jobIndex]; }
 function baseEl(id) {
@@ -4727,6 +4799,7 @@ function useHint() {
 /* ---------------- 通电 ---------------- */
 function benchPower() {
   if (STATE.powerSeq) return;
+  timerPause();                       // 验收这 2 秒不计时
   var j = judgeNow();
   STATE.powerAttempts++;
   STATE.steps++;
@@ -4756,6 +4829,7 @@ function finishBenchPower(seq) {
     STATE.hint = '没通过：' + failReason(j);
     toast('没通过：' + failReason(j));
     STATE.powerSeq = null;
+    timerStart();
   }
   kick();
 }
@@ -4779,7 +4853,10 @@ function selectJob(i) {
     STATE.powerSeq = null; STATE.settle = null; STATE.lastJudge = null;
     STATE.lit = false;
     STATE.clock0 = now();
-    STATE.hint = '接着上一单：' + L.title + '。' + L.complaint;
+    STATE.timeLimit = rsm.timeLimit || timeLimitOf(L);
+    STATE.timeLeft = rsm.timeLeft != null ? rsm.timeLeft : STATE.timeLimit * 1000;
+    STATE.deadline = null; STATE.timeUp = false;
+    STATE.hint = '接着上一单：' + L.title + '。';
     STATE.screen = 'bench';
     PROTECTION = PROT.createProtection();
     if (rsm.prot && typeof PROTECTION.restore === 'function') {
@@ -4787,6 +4864,7 @@ function selectJob(i) {
     }
     STATE.diagram = true; STATE.diagramT0 = now();
     designPower(L);
+    timerStart();
     kick();
     return;
   }
@@ -4806,6 +4884,9 @@ function selectJob(i) {
   STATE.hintIdx = 0; STATE.powerSeq = null; STATE.settle = null; STATE.lastJudge = null;
   STATE.lit = false;
   STATE.clock0 = now();
+  STATE.timeLimit = timeLimitOf(L);
+  STATE.timeLeft = STATE.timeLimit * 1000;
+  STATE.deadline = null; STATE.timeUp = false;
   STATE.hint = L.title + '。' + L.complaint;
   STATE.screen = 'order';
   PROTECTION = PROT.createProtection();
@@ -4820,6 +4901,7 @@ function enterDiagram() {
   STATE.hint = '先修最明显的：点线上的红圈线头就能接回去。' + (L.toolsText || '');
   if (!anyRepaired() && firstCutTip()) toast('点红圈的那个线头，就能接回去。');
   STATE.clock0 = now();
+  timerStart();
   kick();
 }
 function nextJob() {
@@ -4828,6 +4910,7 @@ function nextJob() {
 }
 /* 工作面 → 工单簿：把这一单的原样存起来，回去再点同一单就接着做 */
 function suspendJob() {
+  timerPause();
   STATE.resume = {
     i: STATE.jobIndex,
     repaired: JSON.parse(JSON.stringify(STATE.repaired || {})),
@@ -4837,6 +4920,8 @@ function suspendJob() {
     steps: STATE.steps || 0,
     powerAttempts: STATE.powerAttempts || 0,
     hintIdx: STATE.hintIdx || 0,
+    timeLimit: STATE.timeLimit,
+    timeLeft: STATE.timeLeft,
     prot: (PROTECTION && typeof PROTECTION.snapshot === 'function') ? PROTECTION.snapshot() : null
   };
   STATE.powerSeq = null;
@@ -5134,7 +5219,7 @@ function drawOrderV5() {
   text('工具', px + 18, iy + 26, 12, 'rgba(90,74,52,.7)', 'left', '700');
   text(L.toolsText, px + 58, iy + 26, 13, C.ink, 'left', '700');
   text('验收', px + 18, iy + 52, 12, 'rgba(90,74,52,.7)', 'left', '700');
-  text(L.goalText, px + 58, iy + 52, 13, C.ink, 'left', '700');
+  text(L.goalText + ' · 限时 ' + fmtTime(STATE.timeLimit) + ' · ' + difficultyWord(L), px + 58, iy + 52, 13, C.ink, 'left', '700');
 
   var sy = py + 486;
   rr(px + 18, sy, pw - 36, 54, 6);
@@ -5169,8 +5254,32 @@ function drawHudV5() {
   ctx.fillStyle = gr; ctx.fillRect(0, 0, W, 120);
   text('工单 ' + (L.no < 10 ? '0' : '') + L.no + ' · ' + L.customer, 21, 34, 12, 'rgba(120,98,78,.95)');
   text(L.title, 21, 64, 22, '#4A3A2C', 'left', '700');
-  text('步骤 ' + STATE.steps + ' · ' + clockText(), 21, 88, 11, 'rgba(120,98,78,.9)');
+  text('步骤 ' + STATE.steps + ' · 用时 ' + clockText(), 21, 88, 11, 'rgba(120,98,78,.9)');
+  drawTimerPill();
   drawMascot(W - 64, 4, 46, (STATE.hint && STATE.hint.indexOf('没通过') === 0) ? 'sad' : 'happy');
+}
+/* 限时倒计时：≤30 秒转红，≤10 秒闪烁 */
+function drawTimerPill() {
+  var x = 145, y = 66, w = 120, h = 30;
+  var sec = Math.ceil(timerRemain() / 1000);
+  var warn = sec <= 30, hot = sec <= 10;
+  var a = 1;
+  if (hot) a = 0.7 + 0.3 * Math.abs(Math.sin(now() / 170));
+  ctx.save();
+  ctx.globalAlpha = a;
+  rr(x, y, w, h, 15);
+  ctx.fillStyle = warn ? 'rgba(255,234,224,.98)' : 'rgba(255,255,255,.9)';
+  ctx.fill();
+  ctx.strokeStyle = warn ? 'rgba(214,84,46,.8)' : 'rgba(230,140,55,.42)';
+  ctx.lineWidth = 1.4; ctx.stroke();
+  var cx = x + 17, cy = y + h / 2;
+  ctx.beginPath(); ctx.arc(cx, cy, 8, 0, 6.284);
+  ctx.fillStyle = warn ? '#D6542E' : '#E08A3C'; ctx.fill();
+  ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 1.4; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(cx, cy - 4.2); ctx.lineTo(cx, cy); ctx.lineTo(cx + 3.1, cy + 1.5); ctx.stroke();
+  text(fmtTime(sec), x + 33, y + 20, 15, warn ? '#C2441F' : '#4A3A2C', 'left', '700');
+  text('限时', x + w - 11, y + 19, 9, 'rgba(138,116,94,.8)', 'right');
+  ctx.restore();
 }
 /* 工单卡底部的一条小林子：小动物在林子里等结果 */
 function drawCardForest(x, y, w, h) {
@@ -5653,6 +5762,65 @@ function drawSettleV5() {
 function drawStarsRow(x, y, n) {
   for (var i = 0; i < 3; i++) star(x + i * 48 + 12, y, 13, i < n);
 }
+
+/* ---------------- 时间到 ---------------- */
+function drawTimeUpV5() {
+  HITS.length = 0;
+  drawCuteBg();
+  forestBand(ctx);
+  drawMascot(W / 2 - 33, 84, 66, 'sad');
+  text('时间到', W / 2, 232, 34, '#4A3A2C', 'center', '700');
+  text('这一单先放下，灯明天再修也不迟。', W / 2, 264, 13, 'rgba(120,98,78,.9)', 'center');
+
+  rr(21, 296, W - 42, 92, 12);
+  ctx.fillStyle = 'rgba(255,255,255,.94)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(230,140,55,.28)'; ctx.lineWidth = 1; ctx.stroke();
+  text('工单 ' + (L.no < 10 ? '0' : '') + L.no + ' · ' + L.customer, 34, 322, 11, 'rgba(230,140,55,.85)', 'left', '700');
+  text(L.title, 34, 350, 17, '#4A3A2C', 'left', '700');
+  var fixedN = 0;
+  for (var rk in STATE.repaired) if (STATE.repaired[rk]) fixedN++;
+  text('限时 ' + fmtTime(STATE.timeLimit) + ' · 难度 ' + difficultyWord(L) + ' · 已修 ' + fixedN + '/' + ((L.faults || []).length) + ' 处', 34, 374, 11, 'rgba(120,98,78,.85)');
+
+  rr(21, 452, W - 42, 52, 13);
+  var bgR = ctx.createLinearGradient(0, 452, 0, 504);
+  bgR.addColorStop(0, '#FFCF87'); bgR.addColorStop(1, '#F5A94E');
+  ctx.fillStyle = bgR; ctx.fill();
+  ctx.strokeStyle = 'rgba(150,110,70,.20)'; ctx.lineWidth = 1; ctx.stroke();
+  text('再修一次', W / 2, 484, 17, '#4A2E14', 'center', '700');
+  HITS.push({ id: 'retry', x: 21, y: 452, w: W - 42, h: 52 });
+
+  if (ADS.enabled) {
+    rr(21, 516, W - 42, 46, 12);
+    ctx.fillStyle = 'rgba(255,255,255,.92)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(230,140,55,.45)'; ctx.lineWidth = 1.2; ctx.stroke();
+    text('看一段广告，补 ' + ADS.extraTimeSec + ' 秒', W / 2, 545, 14, '#C2621C', 'center', '700');
+    HITS.push({ id: 'adtime', x: 21, y: 516, w: W - 42, h: 46 });
+    rr(21, 574, W - 42, 44, 12);
+    ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(74,58,44,.3)'; ctx.lineWidth = 1; ctx.stroke();
+    text('回工单簿', W / 2, 602, 14, 'rgba(74,58,44,.92)', 'center', '700');
+    HITS.push({ id: 'back', x: 21, y: 574, w: W - 42, h: 44 });
+  } else {
+    rr(21, 516, W - 42, 46, 12);
+    ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(74,58,44,.3)'; ctx.lineWidth = 1; ctx.stroke();
+    text('回工单簿', W / 2, 545, 14, 'rgba(74,58,44,.92)', 'center', '700');
+    HITS.push({ id: 'back', x: 21, y: 516, w: W - 42, h: 46 });
+  }
+  text('进度按最好一次记，重来不扣星。', W / 2, 700, 10, 'rgba(138,116,94,.8)', 'center');
+  drawToast();
+}
+function adsExtraTime() {
+  ADS.showRewarded('time_up', function (ok) {
+    if (!ok) { toast('广告没看完，时间没补上。'); STATE.toastT0 = now(); kick(); return; }
+    STATE.timeUp = false;
+    STATE.timeLeft = ADS.extraTimeSec * 1000;
+    STATE.screen = 'bench';
+    STATE.hint = '时间补上了 ' + ADS.extraTimeSec + ' 秒，接着修。';
+    timerStart();
+    kick();
+  });
+}
 /* =====================================================================
    v5 · 输入、循环、启动
    ===================================================================== */
@@ -5687,6 +5855,17 @@ function onTap(x, y) {
     }
     return;
   }
+  // 时间到
+  if (STATE.screen === 'timeup') {
+    for (i = HITS.length - 1; i >= 0; i--) {
+      if (!inRect(x, y, HITS[i])) continue;
+      var id3 = HITS[i].id;
+      if (id3 === 'retry') { var kk = STATE.jobIndex; selectJob(kk); enterDiagram(); return; }
+      if (id3 === 'back') { STATE.screen = 'list'; kick(); return; }
+      if (id3 === 'adtime') { adsExtraTime(); return; }
+    }
+    return;
+  }
   if (STATE.screen !== 'bench') return;
   if (STATE.powerSeq && !STATE.powerSeq.settled) return;
 
@@ -5716,6 +5895,10 @@ function onTap(x, y) {
 }
 
 function update(t) {
+  if (STATE.screen === 'bench' && !STATE.timeUp && STATE.deadline != null && now() >= STATE.deadline) {
+    timerTimeout();
+    return;
+  }
   var seq = STATE.powerSeq;
   if (seq && !seq.settled) {
     if (now() - seq.t0 >= 2000) {
@@ -5732,10 +5915,17 @@ function render() {
   if (STATE.screen === 'list') { drawList(); return; }
   if (STATE.screen === 'order') { drawOrderV5(); return; }
   if (STATE.screen === 'settle') { drawSettleV5(); return; }
+  if (STATE.screen === 'timeup') { drawTimeUpV5(); return; }
   drawBenchV5();
 }
 
+var timerTick = 0;
 function needAnim(t) {
+  if (STATE.deadline != null) {
+    // 倒计时每秒变一次，250ms 刷一帧就够，不必每帧重绘
+    if (!timerTick) timerTick = setTimeout(function () { timerTick = 0; kick(); }, 250);
+    return false;
+  }
   if (STATE.powerSeq && !STATE.powerSeq.settled) return true;
   if (STATE.screen === 'settle' && STATE.settle && now() - STATE.settle.t0 < 3200) return true;
   if (STATE.screen === 'bench') {
@@ -5812,6 +6002,12 @@ function bootV5() {
   STATE.screen = 'list';
   layoutV5();
   window.addEventListener('resize', function () { layoutV5(); });
+  // 切到后台（来电话、锁屏）时暂停倒计时，回来接着算
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) timerPause();
+    else if (STATE.screen === 'bench') timerStart();
+    kick();
+  });
   cv.addEventListener('pointerdown', function (e) { e.preventDefault(); pointer(e); });
   window.__GAME__ = {
     state: STATE, jobs: JOBS, hits: HITS,
@@ -5825,6 +6021,9 @@ function bootV5() {
     judge: judgeNow,
     build: buildCircuit,
     selftest: selftest,
+    ads: ADS,
+    timeLimitOf: timeLimitOf,
+    timer: { remain: timerRemain, start: timerStart, pause: timerPause, out: timerTimeout },
     readings: function () {
       var m = METER.readMeter(buildCircuit(), { mode: 'voltage', a: 'La', b: 'Lb' });
       return { ok: m.ok, reading: m.reading };
