@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#FFF3DF">
-<meta name="description" content="上门修电器，拆机接线，修好 200 台。">
+<meta name="description" content="跟小电走进暖灯森林，替动物朋友修好每一盏灯。">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -12,7 +12,7 @@
 <link rel="manifest" href="./manifest.json">
 <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/apple-touch-icon-180.png">
-<title>小电工 · 第 1 单 台灯不亮</title>
+<title>小电工 · 暖灯森林</title>
 <style>
 html, body {
   margin: 0; padding: 0; width: 100%; height: 100%;
@@ -3145,9 +3145,9 @@ function finishPower(seq) {
 }
 function feedbackFor(stars) {
   var out = [];
-  if (stars >= 1) out.push('亮了。比我记得的还亮一点，谢谢你跑一趟。');
-  if (stars >= 2) out.push('没乱换件，实在。');
-  if (stars >= 3) out.push('这个月电费我盯着看。');
+  if (stars >= 1) out.push('灯亮啦！屋里一下暖和起来，谢谢小电工。');
+  if (stars >= 2) out.push('没乱换件，真是会过日子的小电工。');
+  if (stars >= 3) out.push('这个月的电费，我替你盯着看。');
   return out;
 }
 function enterBench() { resetBench(); }
@@ -3617,7 +3617,7 @@ function drawOrder() {
   text('周六下午 · 402 室', ax + as + 14, ay + 45, 12, 'rgba(43,36,28,.68)');
 
   // 症状
-  text('客户说', px + 18, py + 160, 12, 'rgba(138,47,30,.9)', 'left', '700');
+  text('朋友说', px + 18, py + 160, 12, 'rgba(138,47,30,.9)', 'left', '700');
   var quote = '「' + L.order.complaint + '」';
   var lines = wrapPaper(quote, pw - 48, 20);
   for (var q = 0; q < lines.length; q++) text(lines[q], px + 22, py + 194 + q * 32, 20, C.ink, 'left', '700');
@@ -3631,7 +3631,7 @@ function drawOrder() {
   ctx.fillStyle = 'rgba(180,150,70,.20)'; ctx.fillRect(nx + nw / 2 - .5, ny, 1, nh);
   text('备注', nx + 16, ny + 26, 12, 'rgba(122,90,30,.9)', 'left', '700');
   text(L.order.note, nx + 16, ny + 54, 16, '#4a3a20', 'left', '700');
-  text('（客户看到的，不一定就是原因）', nx + 16, ny + 78, 11, 'rgba(90,74,52,.65)');
+  text('（朋友看到的，不一定就是原因）', nx + 16, ny + 78, 11, 'rgba(90,74,52,.65)');
   ctx.restore();
 
   // 机器 / 工具
@@ -4038,11 +4038,11 @@ function lampOnOff(lampId) {
 var JOBS = [
   /* 01 台灯不亮 —— 回线脱开 */
   {
-    no: 1, id: 'L1-01', seg: 1, segName: '小东西',
-    customer: '402 张叔', room: '402 室', visit: '周六下午',
-    title: '台灯不亮', device: '台灯 · 6V 电池组 · 拨动开关', toolsText: '万用表 · 备件导线',
-    complaint: '台灯按开关没反应，灯罩里也没焦味。',
-    note: '灯泡看着没黑。',
+    no: 1, id: 'L1-01', seg: 1, segName: '暖灯森林',
+    customer: '小兔白白', room: '胡萝卜小屋', visit: '礼拜六早上',
+    title: '白白的台灯不亮', device: '台灯 · 6V 电池组 · 拨动开关', toolsText: '万用表 · 备件导线',
+    complaint: '按了好几下开关，灯一点反应也没有，胡萝卜都凉了。',
+    note: '灯泡看上去亮晶晶的，一点没黑。',
     goalText: '开灯亮，关灯灭',
     base: {
       nodes: ['gnd', 'B', 'La', 'Lb'], elements: [
@@ -4074,11 +4074,11 @@ var JOBS = [
 
   /* 02 台扇转得慢 —— 开关触头锈了 */
   {
-    no: 2, id: 'L1-02', seg: 1, segName: '小东西',
-    customer: '503 李阿姨', room: '503 室', visit: '周日上午',
-    title: '台扇转得慢', device: '台扇 · 6V 电池组 · 拨动开关', toolsText: '万用表 · 备件开关',
-    complaint: '风扇开得起来，就是转得慢，吹不出风。',
-    note: '开关拨起来有点涩。',
+    no: 2, id: 'L1-02', seg: 1, segName: '暖灯森林',
+    customer: '小松鼠松松', room: '树洞小屋', visit: '大晴天的上午',
+    title: '松松的风扇转得慢', device: '台扇 · 6V 电池组 · 拨动开关', toolsText: '万用表 · 备件开关',
+    complaint: '风扇还在转，可慢吞吞的，一点风也没有，尾巴都湿透了。',
+    note: '开关拨起来涩涩的，像卡了颗松子壳。',
     goalText: '风速正常，电机电压 ≥ 5.2 V',
     base: {
       nodes: ['gnd', 'B', 'La', 'Lb'], elements: [
@@ -4110,10 +4110,10 @@ var JOBS = [
 
   /* 03 台灯不亮 —— 保险丝烧了 */
   {
-    no: 3, id: 'L1-03', seg: 1, segName: '小东西',
-    customer: '601 老周', room: '601 室', visit: '周一下午',
-    title: '台灯不亮（带保险丝）', device: '台灯 · 6V 电池组 · 保险丝', toolsText: '万用表 · 备件保险丝',
-    complaint: '灯一按就灭，之前闻到过一点糊味。',
+    no: 3, id: 'L1-03', seg: 1, segName: '暖灯森林',
+    customer: '小熊布布', room: '蜂蜜罐小屋', visit: '蜂蜜酿好那天',
+    title: '布布的灯一开就灭', device: '台灯 · 6V 电池组 · 保险丝', toolsText: '万用表 · 备件保险丝',
+    complaint: '灯一开就「啪」地灭了，屋里还飘着一股焦糖味。',
     note: '灯罩里没黑，保险丝那截玻璃看不清。',
     goalText: '灯亮',
     base: {
@@ -4154,11 +4154,11 @@ var JOBS = [
 
   /* 04 床头灯不亮 —— 灯泡坏了 */
   {
-    no: 4, id: 'L1-04', seg: 1, segName: '小东西',
-    customer: '701 小陈', room: '701 室', visit: '周二晚上',
-    title: '床头灯不亮', device: '床头灯 · 6V 电池组 · 拨动开关', toolsText: '万用表 · 备件灯泡',
-    complaint: '灯不亮，开关拨来拨去都没反应。',
-    note: '前几天灯罩掉地上过一次。',
+    no: 4, id: 'L1-04', seg: 1, segName: '暖灯森林',
+    customer: '小刺猬团团', room: '蘑菇屋', visit: '月亮刚上来',
+    title: '团团的床头灯不亮', device: '床头灯 · 6V 电池组 · 拨动开关', toolsText: '万用表 · 备件灯泡',
+    complaint: '我想抱着小灯睡，可它怎么拨都不亮。',
+    note: '前几天灯罩掉过一次，滚到床底下去了。',
     goalText: '灯亮',
     base: {
       nodes: ['gnd', 'B', 'La', 'Lb'], elements: [
@@ -4190,11 +4190,11 @@ var JOBS = [
 
   /* 05 上次有人自己修过 —— 线接错端子 */
   {
-    no: 5, id: 'L1-05', seg: 1, segName: '小东西',
-    customer: '302 王姐', room: '302 室', visit: '周三上午',
-    title: '接错线', device: '台灯 · 6V 电池组 · 拨动开关', toolsText: '万用表 · 备件导线',
-    complaint: '上次家里老人自己拧过接线柱，现在灯反而不亮了。',
-    note: '接线柱上多出来一根短线。',
+    no: 5, id: 'L1-05', seg: 1, segName: '暖灯森林',
+    customer: '小狐狸点点', room: '红枫小屋', visit: '枫叶落下来那天',
+    title: '点点家的线接错了', device: '台灯 · 6V 电池组 · 拨动开关', toolsText: '万用表 · 备件导线',
+    complaint: '爷爷自己接的线，接完灯反而不亮了，他一句话都不说。',
+    note: '接线柱上多出来一根短短的线。',
     goalText: '开灯亮，关灯灭',
     base: {
       nodes: ['gnd', 'B', 'La', 'Lb'], elements: [
@@ -4231,11 +4231,11 @@ var JOBS = [
 JOBS.push(
   /* 06 LED 指示灯不亮 —— 二极管装反 */
   {
-    no: 6, id: 'L1-06', seg: 1, segName: '小东西',
-    customer: '804 小林', room: '804 室', visit: '周三晚上',
-    title: '指示灯不亮', device: '小夜灯 · 6V 电池组 · LED', toolsText: '万用表 · 备件 LED',
-    complaint: 'LED 小灯不亮，电池是刚换的。',
-    note: '灯珠上次被拆下来擦过灰。',
+    no: 6, id: 'L1-06', seg: 1, segName: '暖灯森林',
+    customer: '小青蛙呱呱', room: '荷叶边小屋', visit: '青蛙合唱那晚',
+    title: '呱呱的小夜灯不亮', device: '小夜灯 · 6V 电池组 · LED', toolsText: '万用表 · 备件 LED',
+    complaint: '我的小夜灯不亮了，那是用来数星星的，电池是刚换的。',
+    note: '灯珠上次被我拆下来擦过灰。',
     goalText: 'LED 点亮（电流 ≥ 5 mA）',
     base: {
       nodes: ['gnd', 'B', 'La', 'Ld'], elements: [
@@ -4274,10 +4274,10 @@ JOBS.push(
 
   /* 07 应急灯很暗 —— 电池组老化 */
   {
-    no: 7, id: 'L1-07', seg: 1, segName: '小东西',
-    customer: '1102 刘先生', room: '1102 室', visit: '周四上午',
-    title: '应急灯很暗', device: '应急灯 · 6V 电池组', toolsText: '万用表 · 备件电池组',
-    complaint: '灯能亮，但是黄黄的，照不远。',
+    no: 7, id: 'L1-07', seg: 1, segName: '暖灯森林',
+    customer: '猫头鹰婆婆', room: '老橡树顶', visit: '天快亮的时候',
+    title: '婆婆的灯太暗了', device: '应急灯 · 6V 电池组', toolsText: '万用表 · 备件电池组',
+    complaint: '灯还亮着，只是黄黄的，照不清我晚上的书。',
     note: '电池组摸上去有点热。',
     goalText: '灯亮，亮度正常',
     base: {
@@ -4310,10 +4310,10 @@ JOBS.push(
 
   /* 08 灯关不掉 —— 开关被一根线短接 */
   {
-    no: 8, id: 'L1-08', seg: 1, segName: '小东西',
-    customer: '205 赵奶奶', room: '205 室', visit: '周四下午',
-    title: '灯关不掉', device: '壁灯 · 6V 电池组 · 拨动开关', toolsText: '万用表 · 备件导线',
-    complaint: '开关关了灯还亮着，只能把电池拔了。',
+    no: 8, id: 'L1-08', seg: 1, segName: '暖灯森林',
+    customer: '小獾子阿土', room: '地洞小屋', visit: '挖完洞的下午',
+    title: '阿土家的灯关不掉', device: '壁灯 · 6V 电池组 · 拨动开关', toolsText: '万用表 · 备件导线',
+    complaint: '开关明明关了，灯还亮着，我只好把电池拔了才睡得着。',
     note: '开关旁边好像搭了一根线。',
     goalText: '开灯亮，关灯灭',
     base: {
@@ -4346,10 +4346,10 @@ JOBS.push(
 
   /* 09 两只串联小灯都不亮 —— 一只坏了 */
   {
-    no: 9, id: 'L1-09', seg: 1, segName: '小东西',
-    customer: '1603 陈师傅', room: '1603 室', visit: '周五上午',
-    title: '柜灯不亮', device: '柜灯 · 6V 电池组 · 两只串联灯泡', toolsText: '万用表 · 备件灯泡',
-    complaint: '柜子里两只小灯都不亮了，换过一只灯泡也没用。',
+    no: 9, id: 'L1-09', seg: 1, segName: '暖灯森林',
+    customer: '小鹿斑斑', room: '林间木屋', visit: '雾散了的早上',
+    title: '斑斑的柜灯不亮', device: '柜灯 · 6V 电池组 · 两只串联灯泡', toolsText: '万用表 · 备件灯泡',
+    complaint: '柜子里两只小灯一起不亮了，我换过一只灯泡也没用。',
     note: '两只灯泡是串着接的。',
     goalText: '两只灯都亮',
     base: {
@@ -4389,10 +4389,10 @@ JOBS.push(
 
   /* 10 综合：保险丝 + 灯泡 */
   {
-    no: 10, id: 'L1-10', seg: 1, segName: '小东西',
-    customer: '1201 钱女士', room: '1201 室', visit: '周五下午',
-    title: '台灯彻底不亮', device: '台灯 · 6V 电池组 · 保险丝', toolsText: '万用表 · 备件灯泡 · 备件保险丝',
-    complaint: '前几天闪了一下就再也不亮了，换了灯泡也没用。',
+    no: 10, id: 'L1-10', seg: 1, segName: '暖灯森林',
+    customer: '小浣熊皮皮', room: '溪边小屋', visit: '溪水亮起来时',
+    title: '皮皮的台灯彻底不亮', device: '台灯 · 6V 电池组 · 保险丝', toolsText: '万用表 · 备件灯泡 · 备件保险丝',
+    complaint: '前几天闪了一下就再也不亮了。我换了灯泡，还是不行。',
     note: '灯罩里有灰，保险丝玻璃发黑。',
     goalText: '灯亮',
     base: {
@@ -4889,7 +4889,7 @@ function drawList() {
   drawCuteBg();
 
   text('小电工', 21, 46, 26, '#4A3A2C', 'left', '700');
-  text('工单簿 · 第一段 · 小东西', 21, 70, 12, 'rgba(138,116,94,.9)');
+  text('工单簿 · 暖灯森林 · 第一段', 21, 70, 12, 'rgba(138,116,94,.9)');
 
   var tot = 0, done = 0;
   for (var i = 0; i < JOBS.length; i++) { var s = PROGRESS[JOBS[i].id] || 0; tot += s; if (s > 0) done++; }
@@ -4912,7 +4912,7 @@ function drawList() {
     if (unlocked) HITS.push({ id: 'job:' + j, x: 16, y: y, w: W - 32, h: 48 });
   }
   drawMascot(24, 644, 54, 'happy');
-  drawBubble('我是小电！今天修哪一台？', 88, 660, 236);
+  drawBubble('我是小电！今天去哪家修灯？', 88, 660, 236);
   text('低压 12V 安全作业 · 游戏内操作均为虚构', W / 2, 724, 9, 'rgba(110,90,72,.72)', 'center');
 }
 
@@ -4943,7 +4943,7 @@ function drawOrderV5() {
   text(L.customer, px + 94, py + 86, 19, C.ink, 'left', '700');
   text(L.visit + ' · ' + L.room, px + 94, py + 107, 12, 'rgba(43,36,28,.68)');
 
-  text('客户说', px + 18, py + 160, 12, 'rgba(138,47,30,.9)', 'left', '700');
+  text('朋友说', px + 18, py + 160, 12, 'rgba(138,47,30,.9)', 'left', '700');
   var quote = '「' + L.complaint + '」';
   var lines = wrapPaper(quote, pw - 48, 20);
   for (var q = 0; q < Math.min(3, lines.length); q++) text(lines[q], px + 22, py + 194 + q * 30, 20, C.ink, 'left', '700');
@@ -4955,11 +4955,11 @@ function drawOrderV5() {
   ctx.strokeStyle = 'rgba(120,98,60,.25)'; ctx.lineWidth = 1; ctx.stroke();
   text('备注', nx + 16, ny + 24, 12, 'rgba(122,90,30,.9)', 'left', '700');
   text(L.note, nx + 16, ny + 50, 15, '#4a3a20', 'left', '700');
-  text('（客户看到的，不一定就是原因）', nx + 16, ny + 72, 11, 'rgba(90,74,52,.65)');
+  text('（朋友看到的，不一定就是原因）', nx + 16, ny + 72, 11, 'rgba(90,74,52,.65)');
   ctx.restore();
 
   var iy = py + 402;
-  text('机器', px + 18, iy, 12, 'rgba(90,74,52,.7)', 'left', '700');
+  text('东西', px + 18, iy, 12, 'rgba(90,74,52,.7)', 'left', '700');
   text(L.device, px + 58, iy, 13, C.ink, 'left', '700');
   text('工具', px + 18, iy + 26, 12, 'rgba(90,74,52,.7)', 'left', '700');
   text(L.toolsText, px + 58, iy + 26, 13, C.ink, 'left', '700');
